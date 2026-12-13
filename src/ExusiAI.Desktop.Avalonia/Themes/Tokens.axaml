@@ -1,0 +1,51 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <!--
+    颜色按深色基准定义成普通资源。
+    注意：不要把这些键放进 ResourceDictionary.ThemeDictionaries —— 该文件是通过
+    ResourceInclude 合进 Application.Resources 的，实测 ThemeDictionaries 里的键
+    在这种嵌套方式下解析不到，页面会整体回落到 ClassIsland 的默认配色。
+  -->
+  <SolidColorBrush x:Key="ExusiWindowBrush" Color="#18181B" />
+  <!-- 导航栏与标题栏构成固定深色框架，不随浅色主题变化：
+       导航项的前景由 ClassIsland 主题固定为白色，浅底白字不可读。 -->
+  <SolidColorBrush x:Key="ExusiNavBrush" Color="#18181B" />
+  <SolidColorBrush x:Key="ExusiContentBrush" Color="#202024" />
+  <SolidColorBrush x:Key="ExusiSurfaceBrush" Color="#27272B" />
+  <SolidColorBrush x:Key="ExusiSurfaceHoverBrush" Color="#2E2E33" />
+  <SolidColorBrush x:Key="ExusiDividerBrush" Color="#3A3A42" />
+  <SolidColorBrush x:Key="ExusiTextPrimaryBrush" Color="#F3F3F3" />
+  <SolidColorBrush x:Key="ExusiTextSecondaryBrush" Color="#B0B0B5" />
+  <SolidColorBrush x:Key="ExusiAccentBrush" Color="#7C6CF0" />
+  <SolidColorBrush x:Key="ExusiDangerBrush" Color="#F2555A" />
+  <SolidColorBrush x:Key="ExusiSuccessBrush" Color="#3DD68C" />
+  <SolidColorBrush x:Key="ExusiWarningBrush" Color="#F5A524" />
+  <SolidColorBrush x:Key="ExusiTextOnAccentBrush" Color="#FFFFFF" />
+
+  <!-- 字号：页标题 27 / 区块标题 19 / 卡片标题 15 / 正文 14 / 次要 12 -->
+  <x:Double x:Key="ExusiFontPageTitle">27</x:Double>
+  <x:Double x:Key="ExusiFontSectionTitle">19</x:Double>
+  <x:Double x:Key="ExusiFontCardTitle">15</x:Double>
+  <x:Double x:Key="ExusiFontBody">14</x:Double>
+  <x:Double x:Key="ExusiFontSecondary">12</x:Double>
+  <x:Double x:Key="ExusiFontMetric">26</x:Double>
+
+  <!-- 间距：页边距 28 / 区块 24 / 组件 12 / 紧凑 8 -->
+  <x:Double x:Key="ExusiSpacePage">28</x:Double>
+  <x:Double x:Key="ExusiSpaceSection">24</x:Double>
+  <x:Double x:Key="ExusiSpaceItem">12</x:Double>
+  <x:Double x:Key="ExusiSpaceTight">8</x:Double>
+
+  <CornerRadius x:Key="ExusiRadiusCard">10</CornerRadius>
+  <CornerRadius x:Key="ExusiRadiusControl">6</CornerRadius>
+
+  <!-- 按钮 32-36，触控目标 >=44，插件行 88-112 -->
+  <x:Double x:Key="ExusiHeightButton">34</x:Double>
+  <x:Double x:Key="ExusiHeightInput">34</x:Double>
+  <x:Double x:Key="ExusiTouchTarget">44</x:Double>
+  <x:Double x:Key="ExusiPluginRow">96</x:Double>
+
+  <!-- 导航：展开 216-240，紧凑 56-64 -->
+  <x:Double x:Key="ExusiNavExpanded">232</x:Double>
+  <x:Double x:Key="ExusiNavCompact">60</x:Double>
+</ResourceDictionary>

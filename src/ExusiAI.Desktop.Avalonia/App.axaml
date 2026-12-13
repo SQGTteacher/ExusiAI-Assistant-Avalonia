@@ -1,0 +1,46 @@
+<ci:AppBase x:Class="ExusiAI.Desktop.Avalonia.App"
+            xmlns="https://github.com/avaloniaui"
+            xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+            xmlns:ci="http://classisland.tech/schemas/xaml/core"
+            xmlns:converters="clr-namespace:ClassIsland.Converters;assembly=ClassIsland"
+            xmlns:styling="clr-namespace:FluentAvalonia.Styling;assembly=FluentAvalonia"
+            Name="ExusiAI">
+  <ci:AppBase.Styles>
+    <styling:FluentAvaloniaTheme PreferSystemTheme="False" CustomAccentColor="DodgerBlue" />
+    <StyleInclude Source="avares://ClassIsland.Core/StylesBase.axaml" />
+    <StyleInclude Source="avares://ClassIsland/Controls/ScheduleDataGrid/ScheduleDataGridCellControl.axaml" />
+    <StyleInclude Source="avares://ClassIsland/Controls/ScheduleDataGrid/ScheduleDataGridColHeaderControl.axaml" />
+    <StyleInclude Source="avares://ClassIsland/Controls/ScheduleDataGrid/ScheduleDataGrid.axaml" />
+    <StyleInclude Source="avares://ClassIsland/Controls/MainWindowLine.axaml" />
+    <StyleInclude Source="avares://ClassIsland/Controls/WorkflowProgressIndicatorControl.axaml" />
+    <StyleInclude Source="avares://ClassIsland/Controls/WorkflowProgressIndicatorItemControl.axaml" />
+    <StyleInclude Source="avares://ClassIsland/Controls/EditMode/EditableComponentsListBox.axaml" />
+    <StyleInclude Source="avares://ExusiAI.Desktop.Avalonia/Themes/SharedStyles.axaml" />
+    <Style Selector=":is(ci|MyWindow)">
+      <Setter Property="Icon" Value="avares://ClassIsland/Assets/AppLogo.png" />
+    </Style>
+  </ci:AppBase.Styles>
+  <Application.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.ThemeDictionaries>
+        <ResourceInclude x:Key="Light" Source="avares://ClassIsland/Themes/LightTheme.axaml" />
+        <ResourceInclude x:Key="Dark" Source="avares://ClassIsland/Themes/DarkTheme.axaml" />
+      </ResourceDictionary.ThemeDictionaries>
+      <ResourceDictionary.MergedDictionaries>
+        <!-- 设计令牌必须先于其它字典加载：后面所有页面都按 Exusi* 键取值。 -->
+        <ResourceInclude Source="avares://ExusiAI.Desktop.Avalonia/Themes/Tokens.axaml" />
+        <ResourceInclude Source="avares://ClassIsland/Assets/Fonts/Fonts.axaml" />
+        <ResourceInclude Source="avares://ClassIsland/Controls/TimeLine/TimeLineListControl.axaml" />
+        <ResourceInclude Source="avares://ClassIsland.Core/ThemeBase.axaml" />
+        <ResourceInclude Source="avares://ClassIsland/Controls/WeatherIcons/Index.axaml" />
+        <ResourceInclude Source="avares://ClassIsland/Controls/ScheduleCalendarControl.axaml" />
+      </ResourceDictionary.MergedDictionaries>
+      <FontFamily x:Key="BackendFontFamily">Microsoft YaHei UI</FontFamily>
+      <ci:SolidColorBrushOpacityConverter x:Key="SolidColorBrushOpacityConverter" />
+      <ci:BooleanOrExpressionMultiConverter x:Key="BooleanOrExpressionMultiConverter" />
+      <ci:PreventNullConverter x:Key="PreventNullConverter" />
+      <converters:StringToFontFamilyConverter x:Key="StringToFontFamilyConverter" />
+      <StaticResource x:Key="ContentControlThemeFontFamily" ResourceKey="AppFont" />
+    </ResourceDictionary>
+  </Application.Resources>
+</ci:AppBase>

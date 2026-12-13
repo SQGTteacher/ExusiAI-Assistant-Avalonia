@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>ExusiAI.Plugin.ClassIsland</AssemblyName>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <Description>Controls the ClassIsland island that the ExusiAI host already hosts in-process.</Description>
+    <PackageLicenseExpression>GPL-3.0-only</PackageLicenseExpression>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\ExusiAI.Extension.Abstractions\ExusiAI.Extension.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src\ExusiAI.Extension.SDK\ExusiAI.Extension.SDK.csproj" />
+    <ProjectReference Include="..\..\src\ExusiAI.Extension.Avalonia\ExusiAI.Extension.Avalonia.csproj" />
+    <!-- Private=false：ClassIsland 由宿主提供，插件只借用同一份程序集（共享 ALC），不能再打包一份。 -->
+    <ProjectReference Include="..\..\third_party\ClassIsland\ClassIsland\ClassIsland.csproj" Private="false" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="package.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
+    <None Include="README.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
+    <None Include="THIRD_PARTY_NOTICES.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
+  </ItemGroup>
+</Project>
