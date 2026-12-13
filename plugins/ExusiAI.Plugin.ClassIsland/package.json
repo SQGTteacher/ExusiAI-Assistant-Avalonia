@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "exusiai.classisland",
+  "type": "plugin",
+  "name": "ClassIsland",
+  "version": "2.0.0",
+  "apiVersion": "1",
+  "publisher": "SQGTteacher",
+  "description": "控制 ExusiAI 宿主内嵌的 ClassIsland 信息岛：显示、隐藏与状态查看。不再重复托管原版运行时。",
+  "minimumHostVersion": "0.3.0-preview.1",
+  "entryPoint": {
+    "assembly": "ExusiAI.Plugin.ClassIsland.dll",
+    "type": "ExusiAI.Plugin.ClassIsland.ClassIslandPlugin"
+  },
+  "permissions": ["local-storage"],
+  "assets": {
+    "files": ["README.md", "THIRD_PARTY_NOTICES.md"]
+  }
+}
