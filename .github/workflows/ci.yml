@@ -1,0 +1,124 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - "feat/**"
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+      - "LICENSE"
+  pull_request:
+    branches:
+      - main
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+      - "LICENSE"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  BUILD_NUMBER: ${{ github.run_number }}
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            9.0.x
+
+      # 逐个项目构建，而不是 dotnet build ExusiAI.sln -c Release。
+      # 上游 third_party/ClassIsland 的项目不在本解决方案里，solution 级 Release
+      # 构建会把这些引用当作“solution 之外的引用”退回 Debug：Debug 常量下
+      # #if DEBUG 会编译 JetBrains.Profiler.Api，而 Release 配置没有该包引用，
+      # 于是出现 CS0246。单项目构建时父项目把配置正确传给引用，没有这个问题。
+      - name: Build host and plugins
+        shell: pwsh
+        run: |
+          $projects = @(
+            "src/ExusiAI.Desktop.Avalonia/ExusiAI.Desktop.Avalonia.csproj",
+            "plugins/ExusiAI.Plugin.ClassIsland/ExusiAI.Plugin.ClassIsland.csproj",
+            "plugins/ExusiAI.Plugin.RollCall/ExusiAI.Plugin.RollCall.csproj",
+            "plugins/ExusiAI.Plugin.HomeworkBoard/ExusiAI.Plugin.HomeworkBoard.csproj"
+          )
+
+          foreach ($project in $projects) {
+            dotnet build $project --configuration Release -p:BuildNumber=$env:BUILD_NUMBER
+            if ($LASTEXITCODE -ne 0) { throw "Build failed: $project" }
+          }
+
+      - name: Build tests
+        shell: pwsh
+        run: |
+          $tests = @(
+            "tests/ExusiAI.Core.Tests/ExusiAI.Core.Tests.csproj",
+            "tests/ExusiAI.Theme.Tests/ExusiAI.Theme.Tests.csproj",
+            "tests/ExusiAI.Extension.Runtime.Tests/ExusiAI.Extension.Runtime.Tests.csproj",
+            "tests/ExusiAI.Plugin.HomeworkBoard.Tests/ExusiAI.Plugin.HomeworkBoard.Tests.csproj"
+          )
+
+          foreach ($project in $tests) {
+            dotnet build $project --configuration Release -p:BuildNumber=$env:BUILD_NUMBER
+            if ($LASTEXITCODE -ne 0) { throw "Build failed: $project" }
+          }
+
+      - name: Test
+        shell: pwsh
+        run: |
+          $tests = @(
+            "tests/ExusiAI.Core.Tests/ExusiAI.Core.Tests.csproj",
+            "tests/ExusiAI.Theme.Tests/ExusiAI.Theme.Tests.csproj",
+            "tests/ExusiAI.Extension.Runtime.Tests/ExusiAI.Extension.Runtime.Tests.csproj",
+            "tests/ExusiAI.Plugin.HomeworkBoard.Tests/ExusiAI.Plugin.HomeworkBoard.Tests.csproj"
+          )
+
+          foreach ($project in $tests) {
+            dotnet test $project --configuration Release --no-build --logger "console;verbosity=normal"
+            if ($LASTEXITCODE -ne 0) { throw "Tests failed: $project" }
+          }
+
+      # 插件包必须自带清单、说明与 SDK 依赖，否则宿主发现流程会把它判为不完整包。
+      - name: Verify plugin packages
+        shell: pwsh
+        run: |
+          $plugins = @(
+            @{ Id = "exusiai.classisland"; Project = "plugins/ExusiAI.Plugin.ClassIsland" },
+            @{ Id = "exusiai.roll-call"; Project = "plugins/ExusiAI.Plugin.RollCall" },
+            @{ Id = "exusiai.homework-board"; Project = "plugins/ExusiAI.Plugin.HomeworkBoard" }
+          )
+
+          foreach ($plugin in $plugins) {
+            $bin = Join-Path $plugin.Project "bin/Release"
+            if (!(Test-Path $bin)) { throw "Missing build output for $($plugin.Id): $bin" }
+
+            $manifest = Get-ChildItem $bin -Recurse -File -Filter "package.json" | Select-Object -First 1
+            if (!$manifest) { throw "Missing package.json for $($plugin.Id)" }
+
+            $directory = $manifest.DirectoryName
+            $package = Get-Content $manifest.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($package.id -ne $plugin.Id) { throw "Package id mismatch: expected $($plugin.Id), got $($package.id)" }
+
+            foreach ($file in @("README.md", "ExusiAI.Extension.SDK.dll", "$($package.entryPoint.assembly)")) {
+              if (!(Test-Path (Join-Path $directory $file))) { throw "Incomplete plugin package $($plugin.Id): missing $file" }
+            }
+
+            Write-Host "Plugin package OK: $($plugin.Id) ($directory)"
+          }
+
+      # Avalonia 宿主是唯一的表现层入口，构建产物必须存在，避免 CI 静默通过已删除的项目。
+      - name: Verify host output
+        shell: pwsh
+        run: |
+          $hostExe = "src/ExusiAI.Desktop.Avalonia/bin/Release/net8.0-windows10.0.19041.0/ExusiAI.Desktop.Avalonia.exe"
+          if (!(Test-Path $hostExe)) { throw "Missing Avalonia host output: $hostExe" }
+          Write-Host "Host output OK: $hostExe"

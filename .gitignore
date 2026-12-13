@@ -1,0 +1,17 @@
+**/bin/
+**/obj/
+.vs/
+.idea/
+*.user
+*.suo
+*.nupkg
+packages/
+settings/
+logs/
+/artifacts/
+/release/
+/_reference/
+
+# WPF 时代的归档（legacy/）：留在本地磁盘以便回查，不入库。
+# 其中包含数百 MB 的分卷运行时数据与旧构建产物。
+/legacy/
