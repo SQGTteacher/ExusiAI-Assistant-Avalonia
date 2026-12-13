@@ -1,0 +1,5 @@
+﻿"Id","Name","Version","Entry","HasXaml","CsFiles"
+"exusiai.ark-pets","ArkPets 桌宠","0.2.1","ExusiAI.Plugin.ArkPets.dll / plugin","False","11"
+"exusiai.classisland","ClassIsland","1.1.0","ExusiAI.Plugin.ClassIsland.dll / plugin","False","7"
+"exusiai.file-viewer","文件查看器","0.2.1","ExusiAI.Plugin.FileViewer.dll / plugin","False","2"
+"exusiai.roll-call","课堂点名器","0.2.1","ExusiAI.Plugin.RollCall.dll / plugin","False","4"
