@@ -1,0 +1,77 @@
+<controls:MyWindow x:Class="ExusiAI.Desktop.Avalonia.MainWindow"
+        xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:ClassIsland.Core.Controls;assembly=ClassIsland.Core"
+        xmlns:fa="clr-namespace:FluentAvalonia.UI.Controls;assembly=FluentAvalonia"
+        Title="ExusiAI"
+        Width="1040" Height="700"
+        MinWidth="760" MinHeight="480"
+        Background="Transparent"
+        EnableMicaWindow="False">
+  <!-- 导航栏与内容区并列：NavigationView 只负责导航列，内容宽度由本 Grid 决定。
+       直接把内容放进 NavigationView.Content 会拿到无限宽度约束，卡片会一路溢出到窗口外。 -->
+  <Grid x:Name="ShellRoot" Background="{DynamicResource ExusiWindowBrush}" ColumnDefinitions="Auto,*">
+    <fa:NavigationView x:Name="Nav"
+                       Grid.Column="0"
+                       Width="{StaticResource ExusiNavExpanded}"
+                       PaneDisplayMode="Left"
+                       IsPaneOpen="True"
+                       OpenPaneLength="{StaticResource ExusiNavExpanded}"
+                       CompactPaneLength="{StaticResource ExusiNavCompact}"
+                       IsPaneToggleButtonVisible="True"
+                       IsSettingsVisible="False"
+                       IsBackButtonVisible="False"
+                       Background="{DynamicResource ExusiNavBrush}">
+      <fa:NavigationView.MenuItems>
+        <fa:NavigationViewItemHeader Content="ExusiAI" />
+
+        <fa:NavigationViewItem Content="首页" Tag="home">
+          <fa:NavigationViewItem.IconSource>
+            <fa:SymbolIconSource Symbol="Home" />
+          </fa:NavigationViewItem.IconSource>
+        </fa:NavigationViewItem>
+        <fa:NavigationViewItem Content="插件管理" Tag="workspace">
+          <fa:NavigationViewItem.IconSource>
+            <fa:SymbolIconSource Symbol="AllApps" />
+          </fa:NavigationViewItem.IconSource>
+        </fa:NavigationViewItem>
+        <fa:NavigationViewItem Content="控件库" Tag="gallery">
+          <fa:NavigationViewItem.IconSource>
+            <fa:SymbolIconSource Symbol="Library" />
+          </fa:NavigationViewItem.IconSource>
+        </fa:NavigationViewItem>
+
+        <fa:NavigationViewItemSeparator />
+        <fa:NavigationViewItemHeader Content="教学工具" />
+
+        <fa:NavigationViewItem Content="ClassIsland" Tag="classisland-settings">
+          <fa:NavigationViewItem.IconSource>
+            <fa:SymbolIconSource Symbol="Clock" />
+          </fa:NavigationViewItem.IconSource>
+        </fa:NavigationViewItem>
+
+        <fa:NavigationViewItemSeparator />
+        <fa:NavigationViewItemHeader Content="系统" />
+
+        <fa:NavigationViewItem Content="应用设置" Tag="settings">
+          <fa:NavigationViewItem.IconSource>
+            <fa:SymbolIconSource Symbol="Settings" />
+          </fa:NavigationViewItem.IconSource>
+        </fa:NavigationViewItem>
+        <fa:NavigationViewItem Content="运行日志" Tag="logs">
+          <fa:NavigationViewItem.IconSource>
+            <fa:SymbolIconSource Symbol="Document" />
+          </fa:NavigationViewItem.IconSource>
+        </fa:NavigationViewItem>
+      </fa:NavigationView.MenuItems>
+    </fa:NavigationView>
+    <!-- 内容底板：宽度跟随右侧剩余空间。滚动交给页面自己负责，
+         外壳不再包一层 ScrollViewer，否则页面内已有的滚动区会永远滚不动。 -->
+    <Border Grid.Column="1" Background="{DynamicResource ExusiContentBrush}" CornerRadius="10" Margin="8">
+      <!-- 页面常驻：切页只切 IsVisible，不替换 Content。
+           替换 Content 会把被切走的整棵子树 detach，ClassIsland 的课程表控件
+           在解绑时访问服务容器，切页频繁时必然踩到已释放的服务。 -->
+      <Panel x:Name="PageHost" />
+    </Border>
+  </Grid>
+</controls:MyWindow>
