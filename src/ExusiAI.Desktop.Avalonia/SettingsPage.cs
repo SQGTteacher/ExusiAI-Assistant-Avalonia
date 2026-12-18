@@ -247,6 +247,7 @@ internal sealed class SettingsPage : UserControl, IPageActivated
 
         return Section("窗口与外观",
             backdropCard,
+            themeCard,
             SettingRow("窗口置顶", "让主窗口始终显示在其它窗口之上。", topmost),
             SettingRow("关闭窗口时最小化到托盘", "关闭后应用继续在托盘运行，插件服务不受影响。", tray));
     }
