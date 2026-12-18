@@ -74,8 +74,13 @@ public partial class MainWindow : MyWindow
         // 旧版本保存的尺寸可能偏小；低于阈值时按屏幕重新计算，保证内容不被挤扁。
         if (settings.RestoreGeometry && settings.Width >= 900 && settings.Height >= 600)
         {
-            Width = Math.Clamp(settings.Width, 900, maxWidth);
-            Height = Math.Clamp(settings.Height, 600, maxHeight);
+            // 小屏幕或高缩放时 maxWidth/maxHeight 可能低于窗口下限（1366×768 在 100% 缩放下
+            // maxHeight 只有 582.4）。Math.Clamp 在 max < min 时会抛 ArgumentException，
+            // 主窗口构造直接中断、应用起不来。先把下界归一化到不超过上界。
+            var minWidth = Math.Min(900, maxWidth);
+            var minHeight = Math.Min(600, maxHeight);
+            Width = Math.Clamp(settings.Width, minWidth, maxWidth);
+            Height = Math.Clamp(settings.Height, minHeight, maxHeight);
         }
 
         // 默认窗口模式启动，不再强制最大化占满屏幕；

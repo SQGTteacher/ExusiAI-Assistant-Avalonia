@@ -16,6 +16,13 @@ public sealed partial class ManifestValidator
     [GeneratedRegex("^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$", RegexOptions.CultureInvariant)]
     private static partial Regex PermissionPattern();
 
+    /// <summary>
+    /// 导入路径与清单校验共用同一包 ID 规则：像 "../settings" 这样的 ID 会让
+    /// `PluginState.PackageDirectory` 解析到 packages 目录之外，必须在任何文件系统操作之前拦截。
+    /// </summary>
+    public static bool IsValidPackageId(string? id) =>
+        !string.IsNullOrWhiteSpace(id) && PackageIdPattern().IsMatch(id);
+
     public ManifestValidationResult Validate(PackageManifest manifest, string packageRoot)
     {
         ArgumentNullException.ThrowIfNull(manifest);
@@ -71,8 +78,13 @@ public sealed partial class ManifestValidator
             if (string.IsNullOrWhiteSpace(permission) || !PermissionPattern().IsMatch(permission))
                 Add("invalid-permission", $"Permission '{permission}' is invalid.", "permissions");
 
-        foreach (var asset in manifest.Assets.Files)
-            ValidatePath(asset, "invalid-asset-path", "assets.files");
+        // 属性初始化器挡不住显式的 JSON null："assets": null 会把 Assets 直接覆盖成 null，
+        // 随后解引用抛 NullReferenceException，坏掉的已安装包会让整个宿主起不来。
+        if (manifest.Assets is null)
+            Add("invalid-assets", "Package assets must be an object when present.", "assets");
+        else
+            foreach (var asset in manifest.Assets.Files)
+                ValidatePath(asset, "invalid-asset-path", "assets.files");
 
         return errors.Count == 0 ? ManifestValidationResult.Valid : new(false, errors.ToImmutable());
 

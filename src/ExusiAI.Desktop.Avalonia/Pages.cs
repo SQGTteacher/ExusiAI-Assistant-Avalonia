@@ -972,7 +972,9 @@ internal sealed class WorkspacePage : UserControl, IPageActivated, IPageDeactiva
 
             var node = JsonNode.Parse(File.ReadAllText(manifest)) as JsonObject;
             var id = node?["id"]?.GetValue<string>();
-            if (string.IsNullOrEmpty(id))
+            // 这里不能只判空：清单里写 "../settings" 会让 PackageDirectory 解析到
+            // packages 目录之外，随后的递归删除会直接抹掉应用设置。
+            if (id is null || !ManifestValidator.IsValidPackageId(id))
             {
                 return null;
             }
