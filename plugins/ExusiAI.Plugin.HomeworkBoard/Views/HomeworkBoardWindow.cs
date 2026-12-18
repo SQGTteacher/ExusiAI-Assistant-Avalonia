@@ -66,6 +66,9 @@ internal sealed class HomeworkBoardWindow : Window
     internal void ShowCompletely(int screenIndex)
     {
         ApplyTargetScreen(screenIndex);
+        // 窗口停到屏幕外期间不会触发隐藏事件；重新展示时强制重建看板，
+        // 保证编辑过的作业内容与格式立即反映出来。
+        board.RefreshContent();
         Activate();
     }
 

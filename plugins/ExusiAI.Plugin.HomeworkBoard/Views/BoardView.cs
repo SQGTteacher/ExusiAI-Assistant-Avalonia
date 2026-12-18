@@ -47,6 +47,8 @@ internal sealed class BoardView : UserControl
     private DateOnly lastDate;
     private bool lastHeader;
     private bool detached;
+    /// <summary>隐藏期间错过了内容变化：重新可见时必须强制重建，不能只走尺寸/日期缓存。</summary>
+    private bool stale;
 
     public BoardView(HomeworkBoardSession session)
     {
@@ -144,21 +146,35 @@ internal sealed class BoardView : UserControl
 
         SizeChanged += OnViewSizeChanged;
         this.session.Changed += OnSessionChanged;
+        // 编辑文本/格式只走防抖写盘，写完后会话只发 SaveStateChanged；看板必须跟着刷新，
+        // 否则退出展示、编辑后再打开时 ShowCompletely 只恢复位置，看到的仍是旧内容。
+        this.session.SaveStateChanged += OnSessionChanged;
         AttachedToVisualTree += OnAttachedToTree;
         DetachedFromVisualTree += OnDetachedFromTree;
     }
 
     private void OnViewSizeChanged(object? sender, SizeChangedEventArgs e) => Rebuild(force: false);
 
-    private void OnAttachedToTree(object? sender, VisualTreeAttachmentEventArgs e) => Rebuild(force: false);
+    private void OnAttachedToTree(object? sender, VisualTreeAttachmentEventArgs e)
+    {
+        var force = stale;
+        stale = false;
+        Rebuild(force);
+    }
 
     protected override void OnPropertyChanged(Avalonia.AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
         if (change.Property == IsVisibleProperty && IsVisible)
         {
-            // 从隐藏恢复到显示：只有数据/尺寸真的变了才重建（缓存判断）。
-            Dispatcher.UIThread.Post(() => Rebuild(force: false));
+            // 从隐藏恢复到显示：隐藏期间有内容变化（stale）时强制重建，
+            // 否则才走尺寸/日期缓存判断。
+            Dispatcher.UIThread.Post(() =>
+            {
+                var force = stale;
+                stale = false;
+                Rebuild(force);
+            });
         }
     }
 
@@ -177,6 +193,7 @@ internal sealed class BoardView : UserControl
 
         detached = true;
         session.Changed -= OnSessionChanged;
+        session.SaveStateChanged -= OnSessionChanged;
         SizeChanged -= OnViewSizeChanged;
         AttachedToVisualTree -= OnAttachedToTree;
         DetachedFromVisualTree -= OnDetachedFromTree;
@@ -196,22 +213,36 @@ internal sealed class BoardView : UserControl
         // 重建控件树必须回到 UI 线程；已在 UI 线程时直接重建，不做无条件 Post。
         if (!Dispatcher.UIThread.CheckAccess())
         {
-            Dispatcher.UIThread.Post(() =>
-            {
-                if (!detached && IsEffectivelyVisible)
-                {
-                    Rebuild(force: true);
-                }
-            });
+            Dispatcher.UIThread.Post(Invalidate);
             return;
         }
 
-        // 窗口隐藏时不必重建整棵看板树，省掉无谓的布局与文本排版。
-        if (!IsEffectivelyVisible)
+        Invalidate();
+    }
+
+    private void Invalidate()
+    {
+        if (detached)
         {
             return;
         }
 
+        // 窗口隐藏时不必重建整棵看板树，省掉无谓的布局与文本排版；
+        // 但要记下这次失效，等重新可见/重新展示时强制重建一次。
+        if (!IsEffectivelyVisible)
+        {
+            stale = true;
+            return;
+        }
+
+        stale = false;
+        Rebuild(force: true);
+    }
+
+    /// <summary>重新展示时由窗口调用：强制重建，覆盖停屏期间的内容与格式改动。</summary>
+    public void RefreshContent()
+    {
+        stale = false;
         Rebuild(force: true);
     }
 

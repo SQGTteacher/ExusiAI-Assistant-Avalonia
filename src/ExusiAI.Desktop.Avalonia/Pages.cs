@@ -862,13 +862,23 @@ internal sealed class WorkspacePage : UserControl, IPageActivated, IPageDeactiva
 
         try
         {
-            if (App.Runtime is { } runtime)
+            var runtime = App.Runtime;
+            // 先停止插件：程序集仍被进程占用时目录删不掉。并且必须在删除成功后才
+            // Forget / 移出列表——目录还在盘上时 Forget 会抹掉禁用状态、把插件从列表移除，
+            // 下次启动发现阶段又会把它当作正常安装重新启用（旧实现就是这样“卸载失败即复活”）。
+            var entry = runtime?.Entries.FirstOrDefault(item =>
+                string.Equals(item.Package.Manifest.Id, package.Id, StringComparison.OrdinalIgnoreCase));
+            var pluginEntry = entry is not null && entry.Package.Manifest.Type == PackageType.Plugin;
+            if (pluginEntry)
+            {
+                await runtime!.SetEnabledAsync(package.Id, false);
+            }
+            else if (runtime is not null && entry is not null)
             {
                 await runtime.RemoveAsync(package.Id);
+                entry = null;
             }
 
-            // 插件程序集由可回收 AssemblyLoadContext 加载，卸载是异步的，
-            // 目录可能一时删不掉；这时保留文件并在下次启动清理，而不是让整个卸载失败。
             var directory = PluginState.PackageDirectory(package.Id);
             var deleted = true;
             try
@@ -887,14 +897,28 @@ internal sealed class WorkspacePage : UserControl, IPageActivated, IPageDeactiva
                 deleted = false;
             }
 
+            if (!deleted)
+            {
+                // 目录仍在盘上：保留禁用状态（持久化），不 Forget、不移出列表。
+                // 这样下次启动不会把残留包重新启用，用户也能看到失败并重试卸载。
+                PluginState.SetEnabled(package.Id, false);
+                UpdateSummary();
+                ApplyFilter();
+                ShowStatus(package.Name + " 卸载未完成：插件文件仍被占用，已保持禁用；请关闭占用程序后重试。", isError: true);
+                return;
+            }
+
+            if (runtime is not null && entry is not null)
+            {
+                await runtime.RemoveAsync(package.Id);
+            }
+
             PluginState.Forget(package.Id);
             packageIds.RemoveAll(id => string.Equals(id, package.Id, StringComparison.OrdinalIgnoreCase));
             all = all.Where(item => !string.Equals(item.Id, package.Id, StringComparison.OrdinalIgnoreCase)).ToArray();
             ApplyFilter();
             UpdateSummary();
-            ShowStatus(package.Name + (deleted
-                ? " 已卸载，插件文件已删除。"
-                : " 已卸载；插件文件仍被占用，将在下次启动时清理。"), isError: false);
+            ShowStatus(package.Name + " 已卸载，插件文件已删除。", isError: false);
         }
         catch (Exception exception)
         {

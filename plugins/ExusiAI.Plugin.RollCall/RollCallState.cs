@@ -72,21 +72,43 @@ public sealed class RollCallSession
 
 internal static class RollCallStore
 {
+    private const string PackageDataName = "exusiai.roll-call";
+
     private static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
 
     /// <summary>
     /// 名单落在 ExusiAI 自己的插件数据目录；受限环境（沙箱、受控文件夹）下该目录不可写时
-    /// 退化到系统临时目录，保证点名仍能进行，只是重启后名单可能丢失。
+    /// 退化到临时目录，保证点名仍能进行，只是重启后名单可能丢失。
+    /// 必须与宿主 AppPaths 共用 EXUSIAI_DATA_ROOT 覆盖约定：设置了隔离数据根时
+    /// 读、写都不得落到真实用户的 %LOCALAPPDATA% 目录。
     /// </summary>
-    private static string[] Directories => new[]
+    private static string[] Directories => ResolveDirectories(
+        Environment.GetEnvironmentVariable("EXUSIAI_DATA_ROOT"),
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        Path.GetTempPath());
+
+    internal static string[] ResolveDirectories(string? dataRootOverride, string? localApplicationData, string? tempDirectory)
     {
-        Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "ExusiAI",
-            "plugin-data",
-            "exusiai.roll-call"),
-        Path.Combine(Path.GetTempPath(), "ExusiAI", "exusiai.roll-call")
-    };
+        if (!string.IsNullOrWhiteSpace(dataRootOverride))
+        {
+            var root = Path.GetFullPath(dataRootOverride);
+            return new[]
+            {
+                Path.Combine(root, "plugin-data", PackageDataName),
+                Path.Combine(root, "temp", PackageDataName)
+            };
+        }
+
+        var local = string.IsNullOrWhiteSpace(localApplicationData)
+            ? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
+            : localApplicationData;
+        var temp = string.IsNullOrWhiteSpace(tempDirectory) ? Path.GetTempPath() : tempDirectory;
+        return new[]
+        {
+            Path.Combine(local, "ExusiAI", "plugin-data", PackageDataName),
+            Path.Combine(temp, "ExusiAI", PackageDataName)
+        };
+    }
 
     public static async Task<RollCallSnapshot?> LoadAsync()
     {
