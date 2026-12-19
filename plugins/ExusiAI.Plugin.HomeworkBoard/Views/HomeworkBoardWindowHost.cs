@@ -1,4 +1,6 @@
+using Avalonia;
 using Avalonia.Threading;
+using Avalonia.Media.Imaging;
 using ExusiAI.Plugin.HomeworkBoard.Models;
 
 namespace ExusiAI.Plugin.HomeworkBoard.Views;
@@ -181,6 +183,74 @@ internal sealed class HomeworkBoardWindowHost : IDisposable
         lastSeenToday = today;
         session.Logger.Information("作业看板跨天自动轮换到 " + HomeworkDay.Format(today));
         session.GoToToday();
+    }
+
+    /// <summary>
+    /// 把当前日期的看板渲染成 PNG 并返回文件路径。未在展示时临时进入展示，
+    /// 渲染完恢复原状态（隐藏），与 DailyHomework 的导出行为一致。
+    /// 必须从 UI 线程调用。
+    /// </summary>
+    public async Task<string> ExportImageAsync()
+    {
+        if (disposed)
+        {
+            throw new InvalidOperationException("作业看板已停用。");
+        }
+
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            throw new InvalidOperationException("导出图片必须在 UI 线程调用。");
+        }
+
+        var wasOnScreen = onScreen;
+        ShowOnUiThread();
+        try
+        {
+            var target = window ?? throw new InvalidOperationException("看板窗口尚未创建。");
+            var board = target.Board;
+            // 等过渲染优先级：Show 之后尺寸变化与 BoardView 的 Rebuild 都要先跑完才能测量。
+            for (var attempt = 0; attempt < 5; attempt++)
+            {
+                await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Render);
+                if (board.Bounds.Width >= 200 && board.Bounds.Height >= 200)
+                {
+                    break;
+                }
+            }
+
+            var scale = target.RenderScaling;
+            if (!double.IsFinite(scale) || scale <= 0)
+            {
+                scale = 1.0;
+            }
+
+            var width = (int)Math.Round(board.Bounds.Width * scale);
+            var height = (int)Math.Round(board.Bounds.Height * scale);
+            if (width < 1 || height < 1)
+            {
+                throw new InvalidOperationException("看板尚未完成布局，无法导出。");
+            }
+
+            using var bitmap = new RenderTargetBitmap(new PixelSize(width, height), new Vector(96 * scale, 96 * scale));
+            bitmap.Render(board);
+            var path = session.Store.ExportPath(session.CurrentDate);
+            var directory = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
+
+            bitmap.Save(path);
+            session.Logger.Information("作业看板导出图片：" + path + " " + width + "x" + height);
+            return path;
+        }
+        finally
+        {
+            if (!wasOnScreen)
+            {
+                Close();
+            }
+        }
     }
 
     public void Dispose()

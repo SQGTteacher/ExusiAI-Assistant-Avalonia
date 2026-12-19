@@ -57,6 +57,9 @@ internal sealed class HomeworkBoardWindow : Window
     /// <summary>请求退出全屏展示，由宿主完成 onScreen 复位与保存。</summary>
     internal void RequestExit() => ExitRequested?.Invoke(this, EventArgs.Empty);
 
+    /// <summary>导出 PNG 时宿主需要拿到正在展示的看板。</summary>
+    internal BoardView Board => board;
+
     /// <summary>把窗口停到屏幕外（远小于 -32000 这个系统最小化哨兵值，避免被当成最小化）。</summary>
     private static readonly PixelPoint ParkedPosition = new(-16000, -16000);
 

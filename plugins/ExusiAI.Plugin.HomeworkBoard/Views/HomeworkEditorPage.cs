@@ -47,6 +47,7 @@ internal sealed class HomeworkEditorPage : UserControl, IDisposable
     private ScrollViewer? hostScroller;
     private string? activeSubject;
     private bool suppress;
+    private bool exporting;
 
     // 页面被宿主缓存起来时会离开视觉树（再导航回来会重新挂上），
     // 断开期间跳过控件更新，重新挂载时统一补一次刷新。
@@ -554,21 +555,33 @@ internal sealed class HomeworkEditorPage : UserControl, IDisposable
         fullScreen.Click += (_, _) => ShowFullScreen();
         AutomationProperties.SetName(fullScreen, "全屏展示");
 
+        var export = TouchStyles.PrimaryButton("导出图片");
+        export.Click += async (_, _) => await ExportImageAsync();
+
+        var history = TouchStyles.PrimaryButton("历史留档");
+        history.Click += (_, _) => ShowHistoryOverlay();
+
         var pickDate = TouchStyles.PrimaryButton("切换日期");
         pickDate.Click += (_, _) => ShowDatePicker();
 
         var settings = TouchStyles.PrimaryButton("设置");
         settings.Click += (_, _) => ShowSettingsOverlay();
 
-        var bar = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto"), Margin = new Thickness(0, 8, 0, 0) };
+        var bar = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto,Auto,Auto"), Margin = new Thickness(0, 8, 0, 0) };
         bar.Children.Add(statusLabel);
         Grid.SetColumn(fullScreen, 1);
         fullScreen.Margin = new Thickness(8, 0, 0, 0);
         bar.Children.Add(fullScreen);
-        Grid.SetColumn(pickDate, 2);
+        Grid.SetColumn(export, 2);
+        export.Margin = new Thickness(8, 0, 0, 0);
+        bar.Children.Add(export);
+        Grid.SetColumn(history, 3);
+        history.Margin = new Thickness(8, 0, 0, 0);
+        bar.Children.Add(history);
+        Grid.SetColumn(pickDate, 4);
         pickDate.Margin = new Thickness(8, 0, 0, 0);
         bar.Children.Add(pickDate);
-        Grid.SetColumn(settings, 3);
+        Grid.SetColumn(settings, 5);
         settings.Margin = new Thickness(8, 0, 0, 0);
         bar.Children.Add(settings);
 
@@ -705,6 +718,127 @@ internal sealed class HomeworkEditorPage : UserControl, IDisposable
         }
 
         host.Children.Add(grid);
+    }
+
+    private void ShowHistoryOverlay()
+    {
+        overlay.Children.Clear();
+        ReleaseEmbeddedSettings();
+
+        var dates = session.Store.ListArchivedDays();
+        var list = new StackPanel { Spacing = 6 };
+        if (dates.Count == 0)
+        {
+            list.Children.Add(new TextBlock
+            {
+                Text = "暂无历史留档。编辑作业并保存后，这里会按日期列出。",
+                FontSize = 18,
+                Foreground = new SolidColorBrush(Muted),
+            });
+        }
+
+        foreach (var date in dates)
+        {
+            var summary = session.Store.ReadArchivedSummary(date);
+            var heading = date.ToString("M月d日", CultureInfo.InvariantCulture) + " 周" + "日一二三四五六"[(int)date.DayOfWeek];
+            if (date == session.CurrentDate)
+            {
+                heading += "（当前）";
+            }
+
+            if (summary is { FilledSubjects: > 0 })
+            {
+                heading += " · 已填 " + summary.FilledSubjects + " 科";
+                if (summary.Preview.Length > 0)
+                {
+                    heading += " · " + summary.Preview;
+                }
+            }
+            else
+            {
+                heading += " · 暂无内容";
+            }
+
+            var item = TouchStyles.Button(heading, 560, 56);
+            item.HorizontalAlignment = HorizontalAlignment.Stretch;
+            item.HorizontalContentAlignment = HorizontalAlignment.Left;
+            item.Click += (_, _) =>
+            {
+                overlay.IsVisible = false;
+                session.GoToDay(date);
+            };
+            list.Children.Add(item);
+        }
+
+        var scroller = new ScrollViewer
+        {
+            Content = list,
+            MaxHeight = 470,
+            Padding = new Thickness(0, 0, 10, 0),
+        };
+
+        var title = new TextBlock
+        {
+            Text = "历史留档",
+            FontSize = 26,
+            FontWeight = FontWeight.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        var close = TouchStyles.Button("返回编辑", 168, 56);
+        close.Click += (_, _) => overlay.IsVisible = false;
+
+        var header = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+        };
+        header.Children.Add(title);
+        Grid.SetColumn(close, 1);
+        header.Children.Add(close);
+
+        var panel = new StackPanel { Spacing = 12 };
+        panel.Children.Add(header);
+        panel.Children.Add(scroller);
+
+        overlay.Children.Add(new Border
+        {
+            Background = new SolidColorBrush(Surface),
+            BorderBrush = new SolidColorBrush(Border),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(14),
+            Padding = new Thickness(24),
+            MaxWidth = 700,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = panel,
+        });
+        overlay.IsVisible = true;
+    }
+
+    private async Task ExportImageAsync()
+    {
+        if (exporting)
+        {
+            return;
+        }
+
+        exporting = true;
+        SetStatus("正在导出图片…");
+        try
+        {
+            session.Save();
+            var path = await windows.ExportImageAsync();
+            SetStatus("已导出图片：" + path);
+        }
+        catch (Exception ex)
+        {
+            SetStatus("导出图片失败：" + ex.Message);
+            session.Logger.Warning("作业看板导出图片失败：" + ex.Message);
+        }
+        finally
+        {
+            exporting = false;
+        }
     }
 
     private void ShowSettingsOverlay()
