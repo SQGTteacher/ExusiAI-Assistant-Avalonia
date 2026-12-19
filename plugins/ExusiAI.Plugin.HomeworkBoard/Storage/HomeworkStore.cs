@@ -211,6 +211,133 @@ public sealed class HomeworkStore
         return removed;
     }
 
+    /// <summary>
+    /// 枚举 days 目录下合法的历史留档日期（按日期倒序）。只认 yyyy-MM-dd.json 文件名，
+    /// .bak 与杂文件忽略；目录不存在或枚举失败时返回已收集的部分，不抛异常、不写盘。
+    /// </summary>
+    public IReadOnlyList<DateOnly> ListArchivedDays()
+    {
+        var dates = new List<DateOnly>();
+        try
+        {
+            if (!Directory.Exists(DaysDirectory))
+            {
+                return dates;
+            }
+
+            foreach (var file in Directory.EnumerateFiles(DaysDirectory, "*.json"))
+            {
+                if (HomeworkDay.Parse(Path.GetFileNameWithoutExtension(file)) is { } date)
+                {
+                    dates.Add(date);
+                }
+            }
+        }
+        catch (IOException)
+        {
+            // 枚举中途失败：返回已经收集到的部分。
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+
+        dates.Sort((left, right) => right.CompareTo(left));
+        return dates;
+    }
+
+    /// <summary>
+    /// 读取某天历史留档的只读摘要（已填科目数 + 首条非空作业的预览）。
+    /// 与 LoadDay 不同：不回退 .bak、不修复、不写盘，读不出来就返回 null。
+    /// </summary>
+    public ArchivedDaySummary? ReadArchivedSummary(DateOnly date)
+    {
+        try
+        {
+            var path = DayPath(date);
+            if (!File.Exists(path))
+            {
+                return null;
+            }
+
+            var day = JsonSerializer.Deserialize<HomeworkDay>(File.ReadAllText(path), JsonOptions);
+            if (day?.Entries is null)
+            {
+                return null;
+            }
+
+            var filled = 0;
+            var preview = string.Empty;
+            foreach (var entry in day.Entries)
+            {
+                // 结构损坏（Entries/Runs 为 null、数组里有 null 元素）的档案按不可读处理，
+                // 不能让它把整个历史留档浮层炸掉。
+                if (entry?.Runs is null || entry.Runs.Any(run => run is null || run.Text is null))
+                {
+                    return null;
+                }
+
+                var text = entry.PlainText;
+                if (string.IsNullOrWhiteSpace(text))
+                {
+                    continue;
+                }
+
+                filled++;
+                if (preview.Length == 0)
+                {
+                    preview = CollapsePreview(text);
+                }
+            }
+
+            return new ArchivedDaySummary(date, filled, preview);
+        }
+        catch (IOException)
+        {
+            return null;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>把多行、连续空白的作业文字压成一行短预览（最多 24 字）。</summary>
+    private static string CollapsePreview(string text)
+    {
+        var builder = new System.Text.StringBuilder(32);
+        var pendingSpace = false;
+        foreach (var ch in text.Trim())
+        {
+            if (char.IsWhiteSpace(ch))
+            {
+                pendingSpace = true;
+                continue;
+            }
+
+            if (pendingSpace && builder.Length > 0)
+            {
+                builder.Append(' ');
+            }
+
+            pendingSpace = false;
+            builder.Append(ch);
+            if (builder.Length >= 24)
+            {
+                break;
+            }
+        }
+
+        return builder.ToString();
+    }
+
+    /// <summary>「导出图片」的落盘位置：数据根下的 exports\export-yyyy-MM-dd.png。</summary>
+    public string ExportPath(DateOnly date) =>
+        Path.Combine(root, "exports", "export-" + HomeworkDay.Format(date) + ".png");
+
     private static bool TryDelete(string path)
     {
         try
