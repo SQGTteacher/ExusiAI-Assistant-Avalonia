@@ -6,7 +6,7 @@
   "version": "0.1.0",
   "apiVersion": "1",
   "publisher": "ExusiAI",
-  "description": "面向中小学教室大屏的每日作业看板：九门科目九选六、两种排版模板、富文本、无边框全屏展示，全部交互为触屏设计。",
+  "description": "面向中小学教室大屏的每日作业看板：九门科目九选六、三种排版模板、富文本、无边框全屏展示，全部交互为触屏设计。",
   "minimumHostVersion": "0.3.0-preview.1",
   "entryPoint": {
     "assembly": "ExusiAI.Plugin.HomeworkBoard.dll",

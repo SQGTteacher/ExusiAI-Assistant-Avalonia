@@ -20,12 +20,15 @@ internal sealed class HomeworkSettingsPage : UserControl, IDisposable
     private readonly Dictionary<string, ToggleButton> subjectButtons = new(StringComparer.OrdinalIgnoreCase);
     private readonly ToggleButton sixRowsButton;
     private readonly ToggleButton twoRowsButton;
+    private readonly ToggleButton threeRowsButton;
     private readonly Slider fontSlider;
     private readonly TextBlock fontValue;
     private readonly TextBlock screenValue;
     private readonly ToggleSwitch headerSwitch;
     private readonly ToggleSwitch swipeSwitch;
     private readonly ToggleSwitch rememberSwitch;
+    private readonly ToggleSwitch topmostSwitch;
+    private readonly ToggleSwitch exitButtonSwitch;
     private readonly TextBlock statusText;
     private readonly bool showPageTitle;
     private readonly Action<Func<RichTextBuffer, int, int, bool>>? applyFormat;
@@ -67,8 +70,10 @@ internal sealed class HomeworkSettingsPage : UserControl, IDisposable
 
         sixRowsButton = TemplateButton("六行两列（按科目逐行）");
         twoRowsButton = TemplateButton("二行三列（2x3 大分区）");
+        threeRowsButton = TemplateButton("三行两列（2列×3行）");
         sixRowsButton.Click += (_, _) => ApplyTemplate(LayoutTemplates.SixRowsTwoColumns);
         twoRowsButton.Click += (_, _) => ApplyTemplate(LayoutTemplates.TwoRowsThreeColumns);
+        threeRowsButton.Click += (_, _) => ApplyTemplate(LayoutTemplates.ThreeRowsTwoColumns);
 
         fontSlider = new Slider
         {
@@ -120,6 +125,24 @@ internal sealed class HomeworkSettingsPage : UserControl, IDisposable
             }
         };
 
+        topmostSwitch = Switch("全屏时窗口置顶");
+        topmostSwitch.IsCheckedChanged += (_, _) =>
+        {
+            if (!suppress)
+            {
+                session.UpdateSettings(settings => settings.AlwaysOnTop = topmostSwitch.IsChecked == true);
+            }
+        };
+
+        exitButtonSwitch = Switch("显示退出按钮");
+        exitButtonSwitch.IsCheckedChanged += (_, _) =>
+        {
+            if (!suppress)
+            {
+                session.UpdateSettings(settings => settings.ShowExitButton = exitButtonSwitch.IsChecked == true);
+            }
+        };
+
         statusText = new TextBlock
         {
             FontSize = 15,
@@ -159,6 +182,7 @@ internal sealed class HomeworkSettingsPage : UserControl, IDisposable
         var templatePanel = new WrapPanel { Orientation = Orientation.Horizontal };
         templatePanel.Children.Add(sixRowsButton);
         templatePanel.Children.Add(twoRowsButton);
+        templatePanel.Children.Add(threeRowsButton);
 
         var left = new StackPanel { Spacing = 8 };
         left.Children.Add(Card("班级", classNameBox));
@@ -175,13 +199,18 @@ internal sealed class HomeworkSettingsPage : UserControl, IDisposable
         var behavior = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("*,*"),
-            RowDefinitions = new RowDefinitions("Auto,Auto"),
+            RowDefinitions = new RowDefinitions("Auto,Auto,Auto"),
         };
         behavior.Children.Add(headerSwitch);
         Grid.SetColumn(swipeSwitch, 1);
         behavior.Children.Add(swipeSwitch);
         Grid.SetRow(rememberSwitch, 1);
         behavior.Children.Add(rememberSwitch);
+        Grid.SetRow(topmostSwitch, 1);
+        Grid.SetColumn(topmostSwitch, 1);
+        behavior.Children.Add(topmostSwitch);
+        Grid.SetRow(exitButtonSwitch, 2);
+        behavior.Children.Add(exitButtonSwitch);
         right.Children.Add(Card("展示行为", behavior));
         right.Children.Add(Card("其他", reset, statusText));
 
@@ -269,12 +298,15 @@ internal sealed class HomeworkSettingsPage : UserControl, IDisposable
             subjectCounter.Text = "已选 " + count + " / " + SubjectCatalog.VisibleCount + " 门，按所选顺序展示。";
             sixRowsButton.IsChecked = settings.Template == LayoutTemplates.SixRowsTwoColumns;
             twoRowsButton.IsChecked = settings.Template == LayoutTemplates.TwoRowsThreeColumns;
+            threeRowsButton.IsChecked = settings.Template == LayoutTemplates.ThreeRowsTwoColumns;
             fontSlider.Value = settings.FontScale;
             fontValue.Text = settings.FontScale.ToString("0.00") + " 倍";
             screenValue.Text = "第 " + (settings.TargetScreenIndex + 1) + " 块屏幕";
             headerSwitch.IsChecked = settings.ShowHeader;
             swipeSwitch.IsChecked = settings.AllowSwipeDate;
             rememberSwitch.IsChecked = settings.RememberLastDate;
+            topmostSwitch.IsChecked = settings.AlwaysOnTop;
+            exitButtonSwitch.IsChecked = settings.ShowExitButton;
             statusText.Text = session.LastError ?? ("数据目录：" + session.Store.Root);
         }
         finally
@@ -333,7 +365,8 @@ internal sealed class HomeworkSettingsPage : UserControl, IDisposable
             settings.ShowHeader = defaults.ShowHeader;
             settings.AllowSwipeDate = defaults.AllowSwipeDate;
             settings.RememberLastDate = defaults.RememberLastDate;
-            settings.ExitGesture = defaults.ExitGesture;
+            settings.AlwaysOnTop = defaults.AlwaysOnTop;
+            settings.ShowExitButton = defaults.ShowExitButton;
             settings.ClassName = className;
         });
         Refresh();

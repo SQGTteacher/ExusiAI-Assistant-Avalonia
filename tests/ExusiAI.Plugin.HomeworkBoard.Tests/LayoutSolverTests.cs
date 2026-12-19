@@ -109,4 +109,30 @@ public sealed class LayoutSolverTests
         Assert.True(plan.ContentTop < LayoutSolver.Solve(Items("短", "短", "短", "短", "短", "短"), Width, Height,
             LayoutTemplates.SixRowsTwoColumns, 48, true, RoughMeasure).ContentTop);
     }
+
+    [Fact]
+    public void ThreeRowsTwoColumns_UsesTwoColumns()
+    {
+        var plan = Solve(Items("短", "短", "短", "短", "短", "短"), LayoutTemplates.ThreeRowsTwoColumns);
+
+        Assert.Equal(6, plan.Rows.Count);
+        Assert.Equal(2, LayoutTemplates.Columns(LayoutTemplates.ThreeRowsTwoColumns));
+        Assert.Equal(LayoutTemplates.ThreeRowsTwoColumns, plan.Template);
+        Assert.True(plan.LabelRatio > 0.2);
+    }
+
+    [Fact]
+    public void ThreeRowsTwoColumns_RowsShareHeightAndFillContentArea()
+    {
+        var plan = Solve(Items(new string('作', 300), "短", "短", "短", "短", "短"), LayoutTemplates.ThreeRowsTwoColumns);
+
+        Assert.Equal(plan.Rows[0].Height, plan.Rows[1].Height, 3);
+        Assert.Equal(plan.Rows[2].Height, plan.Rows[3].Height, 3);
+        Assert.Equal(plan.Rows[4].Height, plan.Rows[5].Height, 3);
+        Assert.True(plan.Rows[0].Height > plan.Rows[2].Height);
+        // Rows 里每个科目一行，同一网格行的两个科目共享高度，求和时只取每行第一格。
+        var rowHeights = plan.Rows.Where((_, index) => index % 2 == 0).Select(row => row.Height).ToList();
+        var total = rowHeights.Sum() + LayoutSolver.Gap * (rowHeights.Count - 1);
+        Assert.InRange(total, plan.ContentHeight - 1, plan.ContentHeight + 1);
+    }
 }

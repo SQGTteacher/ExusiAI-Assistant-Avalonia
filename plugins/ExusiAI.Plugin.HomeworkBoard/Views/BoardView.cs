@@ -1,6 +1,7 @@
 using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
@@ -49,6 +50,10 @@ internal sealed class BoardView : UserControl
     private bool detached;
     /// <summary>隐藏期间错过了内容变化：重新可见时必须强制重建，不能只走尺寸/日期缓存。</summary>
     private bool stale;
+
+    // 滑动切日期：只记录起点与 pointer，抬手时再判定，不改变按下滑动阈值之前的任何状态。
+    private IPointer? swipePointer;
+    private Point swipeStart;
 
     public BoardView(HomeworkBoardSession session)
     {
@@ -151,6 +156,9 @@ internal sealed class BoardView : UserControl
         this.session.SaveStateChanged += OnSessionChanged;
         AttachedToVisualTree += OnAttachedToTree;
         DetachedFromVisualTree += OnDetachedFromTree;
+        PointerPressed += OnSwipePointerPressed;
+        PointerReleased += OnSwipePointerReleased;
+        PointerCaptureLost += OnSwipePointerCaptureLost;
     }
 
     private void OnViewSizeChanged(object? sender, SizeChangedEventArgs e) => Rebuild(force: false);
@@ -197,6 +205,9 @@ internal sealed class BoardView : UserControl
         SizeChanged -= OnViewSizeChanged;
         AttachedToVisualTree -= OnAttachedToTree;
         DetachedFromVisualTree -= OnDetachedFromTree;
+        PointerPressed -= OnSwipePointerPressed;
+        PointerReleased -= OnSwipePointerReleased;
+        PointerCaptureLost -= OnSwipePointerCaptureLost;
         exitTimer.Stop();
         exitTimer.Tick -= OnExitTimerTick;
         content.Children.Clear();
@@ -326,6 +337,7 @@ internal sealed class BoardView : UserControl
         var tableWidth = Math.Max(200, current.Width - 2 * marginX);
 
         header.IsVisible = settings.ShowHeader;
+        exitButton.IsVisible = settings.ShowExitButton;
         header.Height = Math.Max(56, current.HeaderHeight);
         header.Width = tableWidth;
         header.HorizontalAlignment = HorizontalAlignment.Center;
@@ -344,7 +356,7 @@ internal sealed class BoardView : UserControl
             return;
         }
 
-        var columns = current.Template == LayoutTemplates.TwoRowsThreeColumns ? 3 : 1;
+        var columns = LayoutTemplates.Columns(current.Template);
         var rowCount = (current.Rows.Count + columns - 1) / columns;
         var rowHeights = new string[rowCount];
         for (var row = 0; row < rowCount; row++)
@@ -446,7 +458,9 @@ internal sealed class BoardView : UserControl
 
         exitPressed = false;
         exitHint.Text = "长按退出";
-        (TopLevel.GetTopLevel(this) as HomeworkBoardWindow)?.HideCompletely();
+        // 退出必须走窗口的 ExitRequested，由宿主复位 onScreen 并落盘；
+        // 直接 HideCompletely 会让宿主仍以为看板在屏上，下一次入口只再隐藏一次。
+        (TopLevel.GetTopLevel(this) as HomeworkBoardWindow)?.RequestExit();
     }
 
     private void AttachExitGesture(Border target)
@@ -476,4 +490,44 @@ internal sealed class BoardView : UserControl
             target.Opacity = 0.92;
         };
     }
+
+    private void OnSwipePointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!session.Settings.AllowSwipeDate)
+        {
+            return;
+        }
+
+        var point = e.GetCurrentPoint(this);
+        if (!point.Properties.IsLeftButtonPressed)
+        {
+            return;
+        }
+
+        swipePointer = e.Pointer;
+        swipeStart = point.Position;
+    }
+
+    private void OnSwipePointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (swipePointer is null || !ReferenceEquals(swipePointer, e.Pointer))
+        {
+            return;
+        }
+
+        swipePointer = null;
+        if (!session.Settings.AllowSwipeDate)
+        {
+            return;
+        }
+
+        var position = e.GetPosition(this);
+        var delta = SwipeGesture.DateDelta(position.X - swipeStart.X, position.Y - swipeStart.Y);
+        if (delta != 0)
+        {
+            session.MoveDays(delta);
+        }
+    }
+
+    private void OnSwipePointerCaptureLost(object? sender, PointerCaptureLostEventArgs e) => swipePointer = null;
 }

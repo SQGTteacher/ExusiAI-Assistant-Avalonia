@@ -23,8 +23,11 @@ public sealed class BoardSettings
     /// <summary>全屏窗口落在第几块屏幕；无效时回退主屏。</summary>
     public int TargetScreenIndex { get; set; }
 
-    /// <summary>退出全屏的方式：long-press / double-tap / both。</summary>
-    public string ExitGesture { get; set; } = "long-press";
+    /// <summary>全屏展示时把看板窗口置顶。</summary>
+    public bool AlwaysOnTop { get; set; }
+
+    /// <summary>全屏时显示右下角的退出按钮；关闭后仍可按 Esc 退出。</summary>
+    public bool ShowExitButton { get; set; } = true;
 
     /// <summary>展示模式下允许左右滑动切换日期。</summary>
     public bool AllowSwipeDate { get; set; } = true;
@@ -55,13 +58,6 @@ public sealed class BoardSettings
         {
             TargetScreenIndex = 0;
         }
-
-        ExitGesture = ExitGesture switch
-        {
-            "double-tap" => "double-tap",
-            "both" => "both",
-            _ => "long-press",
-        };
 
         if (HomeworkDay.Parse(LastDate) is null)
         {

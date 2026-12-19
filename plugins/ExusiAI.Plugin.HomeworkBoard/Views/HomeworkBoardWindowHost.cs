@@ -1,4 +1,5 @@
 using Avalonia.Threading;
+using ExusiAI.Plugin.HomeworkBoard.Models;
 
 namespace ExusiAI.Plugin.HomeworkBoard.Views;
 
@@ -18,10 +19,20 @@ internal sealed class HomeworkBoardWindowHost : IDisposable
     /// </summary>
     private bool onScreen;
     private bool disposed;
+    private DispatcherTimer? rolloverTimer;
+    private DateOnly lastSeenToday = DateOnly.FromDateTime(DateTime.Today);
 
     public HomeworkBoardWindowHost(HomeworkBoardSession session)
     {
         this.session = session ?? throw new ArgumentNullException(nameof(session));
+        if (Dispatcher.UIThread.CheckAccess())
+        {
+            StartRolloverTimer();
+        }
+        else
+        {
+            PostToUiThread(StartRolloverTimer);
+        }
     }
 
     public bool IsOpen => window is not null;
@@ -78,6 +89,7 @@ internal sealed class HomeworkBoardWindowHost : IDisposable
         if (window is null)
         {
             var created = new HomeworkBoardWindow(session);
+            created.ExitRequested += (_, _) => CloseOnUiThread();
             created.Closed += (_, _) =>
             {
                 if (ReferenceEquals(window, created))
@@ -145,6 +157,32 @@ internal sealed class HomeworkBoardWindowHost : IDisposable
         window?.HideCompletely();
     }
 
+    private void StartRolloverTimer()
+    {
+        if (disposed || rolloverTimer is not null)
+        {
+            return;
+        }
+
+        rolloverTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(60) };
+        rolloverTimer.Tick += OnRolloverTick;
+        rolloverTimer.Start();
+    }
+
+    /// <summary>跨天自动轮换：与 DailyHomework 一致，日期变化后直接回到今天。</summary>
+    private void OnRolloverTick(object? sender, EventArgs e)
+    {
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        if (today == lastSeenToday)
+        {
+            return;
+        }
+
+        lastSeenToday = today;
+        session.Logger.Information("作业看板跨天自动轮换到 " + HomeworkDay.Format(today));
+        session.GoToToday();
+    }
+
     public void Dispose()
     {
         if (disposed)
@@ -153,6 +191,14 @@ internal sealed class HomeworkBoardWindowHost : IDisposable
         }
 
         disposed = true;
+        var timer = rolloverTimer;
+        rolloverTimer = null;
+        if (timer is not null)
+        {
+            timer.Stop();
+            timer.Tick -= OnRolloverTick;
+        }
+
         var existing = window;
         window = null;
         shown = false;
