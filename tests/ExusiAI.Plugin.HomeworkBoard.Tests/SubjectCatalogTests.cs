@@ -64,4 +64,15 @@ public sealed class SubjectCatalogTests
         Assert.Equal(0, settings.TargetScreenIndex);
         Assert.Equal(string.Empty, settings.LastDate);
     }
+
+    [Fact]
+    public void ThreeRowsTwoColumnsIsKnownAndDeclaresItsColumnCount()
+    {
+        Assert.Contains(LayoutTemplates.ThreeRowsTwoColumns, LayoutTemplates.All);
+        Assert.True(LayoutTemplates.IsKnown(LayoutTemplates.ThreeRowsTwoColumns));
+        Assert.Equal(LayoutTemplates.ThreeRowsTwoColumns, LayoutTemplates.Normalize(LayoutTemplates.ThreeRowsTwoColumns));
+        Assert.Equal(1, LayoutTemplates.Columns(LayoutTemplates.SixRowsTwoColumns));
+        Assert.Equal(3, LayoutTemplates.Columns(LayoutTemplates.TwoRowsThreeColumns));
+        Assert.Equal(2, LayoutTemplates.Columns(LayoutTemplates.ThreeRowsTwoColumns));
+    }
 }

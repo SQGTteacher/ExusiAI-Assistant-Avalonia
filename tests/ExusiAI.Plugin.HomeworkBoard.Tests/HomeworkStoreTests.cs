@@ -40,7 +40,7 @@ public sealed class HomeworkStoreTests : IDisposable
         var day = store.LoadDay(SampleDate, settings);
         day.Entry("chinese")!.Runs.Add(new RichRun { Text = "背诵《劝学》", Bold = true, Color = "#E96060" });
 
-        Assert.True(store.TrySaveDay(day, out var error));
+        Assert.True(store.TrySaveDay(day, out var error), error);
         Assert.Null(error);
 
         var reloaded = store.LoadDay(SampleDate, settings);

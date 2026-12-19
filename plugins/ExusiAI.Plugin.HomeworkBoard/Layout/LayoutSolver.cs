@@ -80,7 +80,7 @@ public static class LayoutSolver
         var contentWidth = Math.Max(160, safeWidth - 2 * marginX);
 
         var labelRatio = LayoutTemplates.LabelRatio(template);
-        var columns = template == LayoutTemplates.TwoRowsThreeColumns ? 3 : 1;
+        var columns = LayoutTemplates.Columns(template);
         var cellWidth = columns == 1
             ? contentWidth
             : (contentWidth - Gap * (columns - 1)) / columns;

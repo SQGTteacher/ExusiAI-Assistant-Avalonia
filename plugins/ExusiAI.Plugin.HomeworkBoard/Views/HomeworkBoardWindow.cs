@@ -14,6 +14,9 @@ internal sealed class HomeworkBoardWindow : Window
     private readonly HomeworkBoardSession session;
     private readonly BoardView board;
 
+    /// <summary>Esc / 长按按钮等窗口内触发的退出：宿主必须据此复位 onScreen、写盘并重新允许再打开。</summary>
+    public event EventHandler? ExitRequested;
+
     public HomeworkBoardWindow(HomeworkBoardSession session)
     {
         this.session = session ?? throw new ArgumentNullException(nameof(session));
@@ -33,15 +36,33 @@ internal sealed class HomeworkBoardWindow : Window
         // 关闭时立刻断开看板对 session / 定时器的强引用，
         // 不依赖视觉树 detach 是否触发（重复开关窗口时这是主要泄漏源）。
         Closed += OnClosed;
+        this.session.Changed += OnSessionChanged;
     }
 
-    private void OnClosed(object? sender, EventArgs e) => board.Detach();
+    private void OnClosed(object? sender, EventArgs e)
+    {
+        session.Changed -= OnSessionChanged;
+        board.Detach();
+    }
+
+    private void OnSessionChanged(object? sender, EventArgs e)
+    {
+        var topmost = session.Settings.AlwaysOnTop;
+        if (Topmost != topmost)
+        {
+            Topmost = topmost;
+        }
+    }
+
+    /// <summary>请求退出全屏展示，由宿主完成 onScreen 复位与保存。</summary>
+    internal void RequestExit() => ExitRequested?.Invoke(this, EventArgs.Empty);
 
     /// <summary>把窗口停到屏幕外（远小于 -32000 这个系统最小化哨兵值，避免被当成最小化）。</summary>
     private static readonly PixelPoint ParkedPosition = new(-16000, -16000);
 
     private void OnOpened(object? sender, EventArgs e)
     {
+        Topmost = session.Settings.AlwaysOnTop;
         ApplyTargetScreen(session.Settings.TargetScreenIndex);
         Activate();
     }
@@ -66,6 +87,7 @@ internal sealed class HomeworkBoardWindow : Window
     internal void ShowCompletely(int screenIndex)
     {
         ApplyTargetScreen(screenIndex);
+        Topmost = session.Settings.AlwaysOnTop;
         // 窗口停到屏幕外期间不会触发隐藏事件；重新展示时强制重建看板，
         // 保证编辑过的作业内容与格式立即反映出来。
         board.RefreshContent();
@@ -81,11 +103,26 @@ internal sealed class HomeworkBoardWindow : Window
     protected override void OnKeyDown(KeyEventArgs e)
     {
         ArgumentNullException.ThrowIfNull(e);
-        if (e.Key == Key.Escape)
+        switch (e.Key)
         {
-            e.Handled = true;
-            HideCompletely();
-            return;
+            case Key.Escape:
+                e.Handled = true;
+                RequestExit();
+                return;
+            case Key.Left:
+            case Key.PageUp:
+                e.Handled = true;
+                session.MoveDays(-1);
+                return;
+            case Key.Right:
+            case Key.PageDown:
+                e.Handled = true;
+                session.MoveDays(1);
+                return;
+            case Key.T:
+                e.Handled = true;
+                session.GoToToday();
+                return;
         }
 
         base.OnKeyDown(e);
