@@ -567,23 +567,22 @@ internal sealed class HomeworkEditorPage : UserControl, IDisposable
         var settings = TouchStyles.PrimaryButton("设置");
         settings.Click += (_, _) => ShowSettingsOverlay();
 
-        var bar = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto,Auto,Auto"), Margin = new Thickness(0, 8, 0, 0) };
+        // 默认 1040 DIP 窗口下页面只有约 792 DIP 宽，5 个 160 DIP 按钮放不进一行；
+        // 用 WrapPanel 让按钮在窄窗口自动换行，任何宽度都不会被裁掉。
+        var actions = new WrapPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Margin = new Thickness(0, 6, 0, 0),
+        };
+        foreach (var button in new[] { fullScreen, export, history, pickDate, settings })
+        {
+            button.Margin = new Thickness(0, 0, 8, 6);
+            actions.Children.Add(button);
+        }
+
+        var bar = new StackPanel();
         bar.Children.Add(statusLabel);
-        Grid.SetColumn(fullScreen, 1);
-        fullScreen.Margin = new Thickness(8, 0, 0, 0);
-        bar.Children.Add(fullScreen);
-        Grid.SetColumn(export, 2);
-        export.Margin = new Thickness(8, 0, 0, 0);
-        bar.Children.Add(export);
-        Grid.SetColumn(history, 3);
-        history.Margin = new Thickness(8, 0, 0, 0);
-        bar.Children.Add(history);
-        Grid.SetColumn(pickDate, 4);
-        pickDate.Margin = new Thickness(8, 0, 0, 0);
-        bar.Children.Add(pickDate);
-        Grid.SetColumn(settings, 5);
-        settings.Margin = new Thickness(8, 0, 0, 0);
-        bar.Children.Add(settings);
+        bar.Children.Add(actions);
 
         return new Border
         {

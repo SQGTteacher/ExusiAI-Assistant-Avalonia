@@ -260,7 +260,7 @@ public sealed class HomeworkStore
             }
 
             var day = JsonSerializer.Deserialize<HomeworkDay>(File.ReadAllText(path), JsonOptions);
-            if (day is null)
+            if (day?.Entries is null)
             {
                 return null;
             }
@@ -269,7 +269,14 @@ public sealed class HomeworkStore
             var preview = string.Empty;
             foreach (var entry in day.Entries)
             {
-                var text = entry?.PlainText;
+                // 结构损坏（Entries/Runs 为 null、数组里有 null 元素）的档案按不可读处理，
+                // 不能让它把整个历史留档浮层炸掉。
+                if (entry?.Runs is null || entry.Runs.Any(run => run is null || run.Text is null))
+                {
+                    return null;
+                }
+
+                var text = entry.PlainText;
                 if (string.IsNullOrWhiteSpace(text))
                 {
                     continue;

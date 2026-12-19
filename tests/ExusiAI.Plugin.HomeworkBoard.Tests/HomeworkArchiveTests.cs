@@ -143,4 +143,21 @@ public sealed class HomeworkArchiveTests : IDisposable
             Path.Combine(root, "exports", "export-2026-03-14.png"),
             store.ExportPath(new DateOnly(2026, 3, 14)));
     }
+
+    [Theory]
+    [InlineData("{\"Date\":\"2026-03-14\",\"Entries\":null}")]
+    [InlineData("{\"Date\":\"2026-03-14\",\"Entries\":[null]}")]
+    [InlineData("{\"Date\":\"2026-03-14\",\"Entries\":[{\"SubjectId\":\"chinese\",\"Runs\":null}]}")]
+    [InlineData("{\"Date\":\"2026-03-14\",\"Entries\":[{\"SubjectId\":\"chinese\",\"Runs\":[null]}]}")]
+    [InlineData("{\"Date\":\"2026-03-14\",\"Entries\":[{\"SubjectId\":\"chinese\",\"Runs\":[{\"Text\":null}]}]}")]
+    public void ReadArchivedSummary_ReturnsNullForStructurallyCorruptArchive(string json)
+    {
+        var store = new HomeworkStore(root);
+        Directory.CreateDirectory(store.DaysDirectory);
+        var date = new DateOnly(2026, 3, 14);
+        File.WriteAllText(store.DayPath(date), json);
+
+        Assert.Null(store.ReadArchivedSummary(date));
+        Assert.False(File.Exists(store.DayPath(date) + ".bak"));
+    }
 }
