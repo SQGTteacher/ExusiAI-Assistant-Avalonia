@@ -151,6 +151,24 @@ public sealed class SubjectManagementTests
     }
 
     [Fact]
+    public void RestoringDefaultNameIsRejectedWhenAnotherSubjectUsesIt()
+    {
+        var settings = NewSettings();
+        Assert.True(SubjectCatalog.TryRenameSubject(settings, "chinese", "阅读", out _));
+        Assert.True(SubjectCatalog.TryAddCustomSubject(settings, "语文", out var customId, out var error), error);
+
+        Assert.False(SubjectCatalog.TryRenameSubject(settings, "chinese", "", out error));
+        Assert.Contains("同名", error);
+        Assert.Equal("阅读", SubjectCatalog.DisplayName(settings, "chinese"));
+        Assert.Equal("语文", SubjectCatalog.DisplayName(settings, customId));
+
+        Assert.True(SubjectCatalog.TryRemoveCustomSubject(settings, customId, out error), error);
+        Assert.True(SubjectCatalog.TryRenameSubject(settings, "chinese", "  ", out error), error);
+        Assert.Equal("语文", SubjectCatalog.DisplayName(settings, "chinese"));
+        Assert.False(settings.SubjectNames.ContainsKey("chinese"));
+    }
+
+    [Fact]
     public void AddCustomSubjectValidatesAndPreservesEnabledList()
     {
         var settings = NewSettings();

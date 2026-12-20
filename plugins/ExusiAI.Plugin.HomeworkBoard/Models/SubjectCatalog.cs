@@ -245,6 +245,14 @@ public static class SubjectCatalog
                 return false;
             }
 
+            // 清空改名 = 恢复内置默认名；默认名也可能已被其他科目（改过名的或自定义的）占用，必须同样查重。
+            var defaultName = Find(subjectId)!.Name;
+            if (IsNameTaken(settings, defaultName, subjectId))
+            {
+                error = "已存在同名科目「" + defaultName + "」，请先给那个科目改名。";
+                return false;
+            }
+
             settings.SubjectNames?.Remove(subjectId!);
             return true;
         }

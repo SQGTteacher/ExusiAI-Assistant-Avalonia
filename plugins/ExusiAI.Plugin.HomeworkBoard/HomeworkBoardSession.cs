@@ -124,58 +124,67 @@ public sealed class HomeworkBoardSession : IDisposable
     }
 
     /// <summary>改内置/自定义科目的显示名；内置留空恢复默认。失败原因写入 LastError 供设置页显示。</summary>
-    public bool RenameSubject(string subjectId, string name)
-    {
-        if (!SubjectCatalog.TryRenameSubject(Settings, subjectId, name, out var error))
-        {
-            LastError = error;
-            RaiseSaveState();
-            return false;
-        }
-
-        LastError = null;
-        UpdateSettings(_ => { });
-        return true;
-    }
+    public bool RenameSubject(string subjectId, string name) =>
+        ApplySubjectChange(() => SubjectCatalog.TryRenameSubject(Settings, subjectId, name, out var error) ? null : error);
 
     /// <summary>新增自定义科目（不自动启用，用户到「启用科目」里勾选才显示）。</summary>
-    public bool AddCustomSubject(string name)
-    {
-        if (!SubjectCatalog.TryAddCustomSubject(Settings, name, out _, out var error))
-        {
-            LastError = error;
-            RaiseSaveState();
-            return false;
-        }
-
-        LastError = null;
-        UpdateSettings(_ => { });
-        return true;
-    }
+    public bool AddCustomSubject(string name) =>
+        ApplySubjectChange(() => SubjectCatalog.TryAddCustomSubject(Settings, name, out _, out var error) ? null : error);
 
     /// <summary>删除自定义科目并从启用列表移除；历史作业条目保留不动，内置科目不能删除。</summary>
-    public bool RemoveCustomSubject(string subjectId)
+    public bool RemoveCustomSubject(string subjectId) =>
+        ApplySubjectChange(() => SubjectCatalog.TryRemoveCustomSubject(Settings, subjectId, out var error) ? null : error);
+
+    /// <summary>
+    /// 科目修改的校验 + 写设置 + 归一必须在同一把 gate 里完成：后台防抖的 SaveCore 会调
+    /// TrySaveSettings → Settings.Normalize() 整表替换 SubjectNames/CustomSubjects；
+    /// 若与 UI 线程的修改交错，刚改的名字或刚加的科目会被旧副本覆盖而丢失。
+    /// </summary>
+    private bool ApplySubjectChange(Func<string?> change)
     {
-        if (!SubjectCatalog.TryRemoveCustomSubject(Settings, subjectId, out var error))
+        string? error;
+        lock (gate)
         {
-            LastError = error;
+            error = change();
+            if (error is null)
+            {
+                LastError = null;
+                NormalizeAfterMutationLocked();
+            }
+            else
+            {
+                LastError = error;
+            }
+        }
+
+        if (error is not null)
+        {
             RaiseSaveState();
             return false;
         }
 
-        LastError = null;
-        UpdateSettings(_ => { });
+        RaiseChanged();
         return true;
     }
 
     public void UpdateSettings(Action<BoardSettings> mutate)
     {
         ArgumentNullException.ThrowIfNull(mutate);
-        mutate(Settings);
+        lock (gate)
+        {
+            mutate(Settings);
+            NormalizeAfterMutationLocked();
+        }
+
+        RaiseChanged();
+    }
+
+    /// <summary>调用方必须持有 gate：归一设置、整理当天条目并安排防抖保存。</summary>
+    private void NormalizeAfterMutationLocked()
+    {
         Settings.Normalize();
         Day.EnsureEntries(Settings.VisibleSubjects);
         SaveDebounced();
-        RaiseChanged();
     }
 
     /// <summary>立即写盘（切换日期、退出全屏、插件停止时调用）。</summary>
