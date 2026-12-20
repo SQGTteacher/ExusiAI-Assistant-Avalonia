@@ -18,11 +18,10 @@
 
 请填写实际执行过的验证，不要只保留模板项。
 
-- [ ] `dotnet restore ExusiAI.sln`
-- [ ] `dotnet build ExusiAI.sln --configuration Release`
-- [ ] `dotnet test ExusiAI.sln --no-build --configuration Release`
+- [ ] 已按 README 的「逐项目」命令构建受影响的宿主 / 插件 / 测试项目（不要执行 `dotnet build ExusiAI.sln --configuration Release`）
+- [ ] 已运行受影响的测试项目
 - [ ] 已完成与本次修改相关的手动验证
-- [ ] 本次仅修改文档/模板，不涉及可执行代码，因此上述构建项不适用
+- [ ] 本次仅修改文档/模板，不涉及可执行代码，因此上述构建与测试项不适用
 
 补充验证说明：
 
@@ -38,7 +37,6 @@
 
 - 插件 API / 包格式；
 - ClassIsland 配置互通；
-- 文件查看器格式兼容；
 - 现有用户配置或数据；
 - Windows 10 / Windows 11 行为。
 

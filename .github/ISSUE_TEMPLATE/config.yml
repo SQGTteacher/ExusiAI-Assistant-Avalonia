@@ -1,5 +1,8 @@
 blank_issues_enabled: false
 contact_links:
   - name: Issue 提交须知
-    url: https://github.com/SQGTteacher/ExusiAI-Assistant-Desktop/blob/main/.github/ISSUE_GUIDELINES.md
+    url: https://github.com/SQGTteacher/ExusiAI-Assistant-Avalonia/blob/main/.github/ISSUE_GUIDELINES.md
     about: 提交缺陷前请完整阅读格式、日志和隐私要求
+  - name: 项目讨论（Discussions）
+    url: https://github.com/SQGTteacher/ExusiAI-Assistant-Avalonia/discussions
+    about: 功能建议、使用问题与一般讨论请前往 Discussions
