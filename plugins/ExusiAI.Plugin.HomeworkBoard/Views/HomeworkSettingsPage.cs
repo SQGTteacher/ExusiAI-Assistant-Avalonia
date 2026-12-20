@@ -17,6 +17,10 @@ internal sealed class HomeworkSettingsPage : UserControl, IDisposable
     private readonly HomeworkBoardSession session;
     private readonly TextBox classNameBox;
     private readonly TextBlock subjectCounter;
+    private readonly WrapPanel subjectPanel;
+    private readonly StackPanel subjectManagerHost;
+    private readonly TextBox newSubjectBox;
+    private string subjectSignature = string.Empty;
     private readonly Dictionary<string, ToggleButton> subjectButtons = new(StringComparer.OrdinalIgnoreCase);
     private readonly ToggleButton sixRowsButton;
     private readonly ToggleButton twoRowsButton;
@@ -151,24 +155,36 @@ internal sealed class HomeworkSettingsPage : UserControl, IDisposable
             TextTrimming = TextTrimming.CharacterEllipsis,
         };
 
-        var subjectPanel = new WrapPanel { Orientation = Orientation.Horizontal };
-        foreach (var subject in SubjectCatalog.All)
-        {
-            var toggle = new ToggleButton
-            {
-                Content = subject.Name,
-                MinHeight = 44,
-                Height = 44,
-                MinWidth = 110,
-                Margin = new Avalonia.Thickness(0, 0, 6, 6),
-                FontSize = 16,
-            };
-            AutomationProperties.SetName(toggle, "启用科目 " + subject.Name);
-            toggle.Click += (_, _) => ToggleSubject(subject.Id);
-            subjectButtons[subject.Id] = toggle;
-            subjectPanel.Children.Add(toggle);
-        }
+        subjectPanel = new WrapPanel { Orientation = Orientation.Horizontal };
+        subjectManagerHost = new StackPanel { Spacing = 4 };
 
+        newSubjectBox = new TextBox
+        {
+            MinHeight = TouchStyles.TargetSize,
+            FontSize = 16,
+            Width = 220,
+            Watermark = "新科目名（1–12 字）",
+            VerticalContentAlignment = VerticalAlignment.Center,
+        };
+        AutomationProperties.SetName(newSubjectBox, "自定义科目名称");
+
+        var addSubject = TouchStyles.Button("添加自定义科目", 168, TouchStyles.TargetSize);
+        AutomationProperties.SetName(addSubject, "添加自定义科目");
+        addSubject.Click += (_, _) =>
+        {
+            if (session.AddCustomSubject(newSubjectBox.Text ?? string.Empty))
+            {
+                newSubjectBox.Text = string.Empty;
+            }
+            else
+            {
+                Refresh();
+            }
+        };
+
+        var addRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        addRow.Children.Add(newSubjectBox);
+        addRow.Children.Add(addSubject);
 
         var reset = TouchStyles.Button("恢复默认设置", 180);
         reset.Click += (_, _) => ResetDefaults();
@@ -186,7 +202,8 @@ internal sealed class HomeworkSettingsPage : UserControl, IDisposable
 
         var left = new StackPanel { Spacing = 8 };
         left.Children.Add(Card("班级", classNameBox));
-        left.Children.Add(Card("启用科目（九选六）", subjectCounter, subjectPanel));
+        left.Children.Add(Card("启用科目（最多 " + SubjectCatalog.VisibleCount + " 门）", subjectCounter, subjectPanel));
+        left.Children.Add(Card("科目管理", SubjectManagerIntro(), subjectManagerHost, addRow));
         left.Children.Add(Card("排版模板", templatePanel));
 
         var right = new StackPanel { Spacing = 8 };
@@ -288,6 +305,7 @@ internal sealed class HomeworkSettingsPage : UserControl, IDisposable
         try
         {
             var settings = session.Settings;
+            EnsureSubjectControls(settings);
             classNameBox.Text = settings.ClassName;
             foreach (var (id, toggle) in subjectButtons)
             {
@@ -295,7 +313,7 @@ internal sealed class HomeworkSettingsPage : UserControl, IDisposable
             }
 
             var count = settings.VisibleSubjects.Count;
-            subjectCounter.Text = "已选 " + count + " / " + SubjectCatalog.VisibleCount + " 门，按所选顺序展示。";
+            subjectCounter.Text = "已选 " + count + " / " + SubjectCatalog.VisibleCount + " 门，最多同时启用 " + SubjectCatalog.VisibleCount + " 门。";
             sixRowsButton.IsChecked = settings.Template == LayoutTemplates.SixRowsTwoColumns;
             twoRowsButton.IsChecked = settings.Template == LayoutTemplates.TwoRowsThreeColumns;
             threeRowsButton.IsChecked = settings.Template == LayoutTemplates.ThreeRowsTwoColumns;
@@ -314,6 +332,103 @@ internal sealed class HomeworkSettingsPage : UserControl, IDisposable
             suppress = false;
         }
     }
+
+    /// <summary>
+    /// 科目定义（id 或名字）变了才重建启用开关与科目管理行；
+    /// 避免滑杆等普通刷新把正在输入的文字清掉。
+    /// </summary>
+    private void EnsureSubjectControls(BoardSettings settings)
+    {
+        var subjects = SubjectCatalog.Resolve(settings);
+        var signature = string.Join("|", subjects.Select(subject => subject.Id + "=" + subject.Name));
+        if (string.Equals(signature, subjectSignature, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        subjectSignature = signature;
+        subjectButtons.Clear();
+        subjectPanel.Children.Clear();
+        foreach (var subject in subjects)
+        {
+            var toggle = new ToggleButton
+            {
+                Content = subject.Name,
+                MinHeight = 44,
+                Height = 44,
+                MinWidth = 110,
+                Margin = new Avalonia.Thickness(0, 0, 6, 6),
+                FontSize = 16,
+            };
+            AutomationProperties.SetName(toggle, "启用科目 " + subject.Name);
+            var id = subject.Id;
+            toggle.Click += (_, _) => ToggleSubject(id);
+            subjectButtons[id] = toggle;
+            subjectPanel.Children.Add(toggle);
+        }
+
+        RebuildSubjectManager(settings);
+    }
+
+    private void RebuildSubjectManager(BoardSettings settings)
+    {
+        subjectManagerHost.Children.Clear();
+        foreach (var subject in SubjectCatalog.Resolve(settings))
+        {
+            var isBuiltin = SubjectCatalog.Find(subject.Id) is not null;
+            var id = subject.Id;
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
+            var nameBox = new TextBox
+            {
+                Text = subject.Name,
+                MinHeight = TouchStyles.TargetSize,
+                FontSize = 16,
+                Margin = new Avalonia.Thickness(0, 0, 6, 0),
+                Watermark = isBuiltin ? "留空恢复默认名" : "科目名称",
+                VerticalContentAlignment = VerticalAlignment.Center,
+            };
+            AutomationProperties.SetName(nameBox, "科目名称 " + subject.Name);
+            row.Children.Add(nameBox);
+
+            var rename = TouchStyles.Button("改名", 64, TouchStyles.TargetSize);
+            AutomationProperties.SetName(rename, "改名 " + subject.Name);
+            rename.Margin = new Avalonia.Thickness(0, 0, 6, 0);
+            rename.Click += (_, _) =>
+            {
+                if (!session.RenameSubject(id, nameBox.Text ?? string.Empty))
+                {
+                    Refresh();
+                }
+            };
+            row.Children.Add(rename);
+            Grid.SetColumn(rename, 1);
+
+            if (!isBuiltin)
+            {
+                var remove = TouchStyles.Button("删除", 64, TouchStyles.TargetSize);
+                AutomationProperties.SetName(remove, "删除自定义科目 " + subject.Name);
+                remove.Click += (_, _) =>
+                {
+                    if (!session.RemoveCustomSubject(id))
+                    {
+                        Refresh();
+                    }
+                };
+                row.Children.Add(remove);
+                Grid.SetColumn(remove, 2);
+            }
+
+            subjectManagerHost.Children.Add(row);
+        }
+    }
+
+    private static TextBlock SubjectManagerIntro() => new()
+    {
+        Text = "内置科目可改名（清空名字再点改名 = 恢复默认）；可新增 1–12 字的自定义科目，在「启用科目」里勾选后才会显示。删除只影响以后的选择，不会删掉历史作业。",
+        FontSize = 14,
+        Foreground = new SolidColorBrush(Color.Parse("#A8A8B2")),
+        TextWrapping = TextWrapping.Wrap,
+    };
 
     private void ApplyClassName()
     {
@@ -357,6 +472,7 @@ internal sealed class HomeworkSettingsPage : UserControl, IDisposable
     {
         session.UpdateSettings(settings =>
         {
+            // 科目改名与自定义科目属于用户数据：恢复默认不清空，避免历史条目的名字丢失。
             var defaults = new BoardSettings();
             var className = settings.ClassName;
             settings.EnabledSubjects = defaults.EnabledSubjects;

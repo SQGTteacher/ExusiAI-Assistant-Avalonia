@@ -377,7 +377,7 @@ internal sealed class BoardView : UserControl
 
         foreach (var row in current.Rows)
         {
-            var cell = BuildCell(day, row, current);
+            var cell = BuildCell(day, row, current, settings);
             Grid.SetColumn(cell, row.Index % columns);
             Grid.SetRow(cell, row.Index / columns);
             table.Children.Add(cell);
@@ -386,11 +386,16 @@ internal sealed class BoardView : UserControl
         content.Children.Add(table);
     }
 
-    private static Control BuildCell(HomeworkDay day, PlannedRow row, DisplayPlan plan)
+    private static Control BuildCell(HomeworkDay day, PlannedRow row, DisplayPlan plan, BoardSettings settings)
     {
-        var subject = SubjectCatalog.Find(row.SubjectId);
+        var subjectName = SubjectCatalog.DisplayName(settings, row.SubjectId);
         var entry = day.Entry(row.SubjectId);
         var labelFont = Math.Max(24, row.FontSize * 1.12);
+        if (subjectName.Length > 4)
+        {
+            // 改名/自定义名称最多 12 字：长名按比例缩字号，仍放不下时靠下面的换行兜底。
+            labelFont = Math.Max(24, labelFont * Math.Min(1, 4.0 / subjectName.Length));
+        }
 
         var label = new Border
         {
@@ -399,7 +404,7 @@ internal sealed class BoardView : UserControl
             BorderThickness = new Thickness(0, 0, TableLine, 0),
             Child = new TextBlock
             {
-                Text = subject?.Name ?? row.SubjectId,
+                Text = subjectName,
                 FontFamily = BoardFont,
                 FontSize = labelFont,
                 FontWeight = FontWeight.SemiBold,
@@ -407,6 +412,7 @@ internal sealed class BoardView : UserControl
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
                 TextAlignment = TextAlignment.Center,
+                TextWrapping = TextWrapping.Wrap,
             },
         };
 

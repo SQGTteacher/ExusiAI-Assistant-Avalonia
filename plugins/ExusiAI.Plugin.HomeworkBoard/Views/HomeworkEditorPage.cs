@@ -311,7 +311,7 @@ internal sealed class HomeworkEditorPage : UserControl, IDisposable
 
         foreach (var subjectId in session.Settings.VisibleSubjects)
         {
-            var subject = SubjectCatalog.Find(subjectId);
+            var subject = SubjectCatalog.Find(session.Settings, subjectId);
             if (subject is null)
             {
                 continue;
@@ -374,9 +374,11 @@ internal sealed class HomeworkEditorPage : UserControl, IDisposable
             {
                 Text = subject.Name,
                 FontFamily = EditorFont,
-                FontSize = 22,
+                FontSize = subject.Name.Length <= 4 ? 22 : subject.Name.Length <= 8 ? 18 : 15,
                 FontWeight = FontWeight.SemiBold,
                 Foreground = new SolidColorBrush(accent),
+                TextWrapping = TextWrapping.Wrap,
+                TextAlignment = TextAlignment.Center,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
             },

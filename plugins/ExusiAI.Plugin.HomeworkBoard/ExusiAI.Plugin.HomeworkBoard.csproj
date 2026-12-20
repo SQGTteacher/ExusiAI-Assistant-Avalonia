@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <AssemblyName>ExusiAI.Plugin.HomeworkBoard</AssemblyName>
-    <Description>面向教室大屏的每日作业看板：科目九选六、三种排版模板、富文本、无边框全屏展示。</Description>
+    <Description>面向教室大屏的每日作业看板：科目可改名/自定义、九选六、三种排版模板、富文本、无边框全屏展示。</Description>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\ExusiAI.Extension.Abstractions\ExusiAI.Extension.Abstractions.csproj" />
