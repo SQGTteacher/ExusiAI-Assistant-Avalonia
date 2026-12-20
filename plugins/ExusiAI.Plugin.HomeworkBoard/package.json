@@ -3,10 +3,10 @@
   "id": "exusiai.homework-board",
   "type": "plugin",
   "name": "每日作业",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "apiVersion": "1",
   "publisher": "ExusiAI",
-  "description": "面向中小学教室大屏的每日作业看板：九门科目九选六、三种排版模板、富文本、无边框全屏展示，全部交互为触屏设计。",
+  "description": "面向中小学教室大屏的每日作业看板：九门内置科目可改名并支持自定义科目（最多启用六门）、三种排版模板、富文本、无边框全屏展示、历史留档与 PNG 导出，全部交互为触屏设计。",
   "minimumHostVersion": "0.3.0-preview.1",
   "entryPoint": {
     "assembly": "ExusiAI.Plugin.HomeworkBoard.dll",

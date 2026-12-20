@@ -101,11 +101,23 @@ public sealed class HomeworkDay
     }
 
     /// <summary>
-    /// 保证每个启用科目都有条目，且顺序与科目表一致；未启用的条目保留（不丢历史数据）。
+    /// 保证每个启用科目都有条目，顺序与传入的启用列表一致（Settings.VisibleSubjects 已按
+    /// 「内置科目表顺序 → 自定义科目」归一）；未启用的条目保留（不丢历史数据）。
     /// </summary>
     public void EnsureEntries(IEnumerable<string> enabledSubjects)
     {
-        var ordered = SubjectCatalog.Normalize(enabledSubjects);
+        var ordered = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        if (enabledSubjects is not null)
+        {
+            foreach (var subjectId in enabledSubjects)
+            {
+                if (!string.IsNullOrWhiteSpace(subjectId) && seen.Add(subjectId))
+                {
+                    ordered.Add(subjectId);
+                }
+            }
+        }
         var existing = new Dictionary<string, HomeworkEntry>(StringComparer.Ordinal);
         foreach (var entry in Entries)
         {

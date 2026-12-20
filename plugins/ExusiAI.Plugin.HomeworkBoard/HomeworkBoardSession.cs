@@ -97,7 +97,7 @@ public sealed class HomeworkBoardSession : IDisposable
 
     public bool ToggleSubject(string subjectId)
     {
-        if (!SubjectCatalog.IsKnown(subjectId))
+        if (!SubjectCatalog.IsKnown(Settings, subjectId))
         {
             return false;
         }
@@ -120,6 +120,51 @@ public sealed class HomeworkBoardSession : IDisposable
         }
 
         UpdateSettings(settings => settings.EnabledSubjects = list);
+        return true;
+    }
+
+    /// <summary>改内置/自定义科目的显示名；内置留空恢复默认。失败原因写入 LastError 供设置页显示。</summary>
+    public bool RenameSubject(string subjectId, string name)
+    {
+        if (!SubjectCatalog.TryRenameSubject(Settings, subjectId, name, out var error))
+        {
+            LastError = error;
+            RaiseSaveState();
+            return false;
+        }
+
+        LastError = null;
+        UpdateSettings(_ => { });
+        return true;
+    }
+
+    /// <summary>新增自定义科目（不自动启用，用户到「启用科目」里勾选才显示）。</summary>
+    public bool AddCustomSubject(string name)
+    {
+        if (!SubjectCatalog.TryAddCustomSubject(Settings, name, out _, out var error))
+        {
+            LastError = error;
+            RaiseSaveState();
+            return false;
+        }
+
+        LastError = null;
+        UpdateSettings(_ => { });
+        return true;
+    }
+
+    /// <summary>删除自定义科目并从启用列表移除；历史作业条目保留不动，内置科目不能删除。</summary>
+    public bool RemoveCustomSubject(string subjectId)
+    {
+        if (!SubjectCatalog.TryRemoveCustomSubject(Settings, subjectId, out var error))
+        {
+            LastError = error;
+            RaiseSaveState();
+            return false;
+        }
+
+        LastError = null;
+        UpdateSettings(_ => { });
         return true;
     }
 
