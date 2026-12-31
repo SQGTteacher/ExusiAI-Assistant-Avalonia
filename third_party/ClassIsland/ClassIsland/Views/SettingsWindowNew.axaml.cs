@@ -256,7 +256,7 @@ public partial class SettingsWindowNew : MyWindow, INavigationPageFactory
     protected override async void OnOpened(EventArgs e)
     {
         base.OnOpened(e);
-        if (_isFirstNavigated)
+        if (_isFirstNavigated && ViewModel.SelectedPageInfo is not null)
         {
             return;
         }
@@ -738,6 +738,8 @@ public partial class SettingsWindowNew : MyWindow, INavigationPageFactory
         }
         e.Cancel = true;
         IsOpened = false;
+        // 独立窗口每次关闭都撤下旧授权与已授权内容；再次打开必须重新验证，不能复用上一位用户的授权。
+        RevokeSettingsAuthorization();
         Hide();
         SettingsService.SaveSettings("关闭应用设置窗口");
         ComponentsService.SaveConfig();

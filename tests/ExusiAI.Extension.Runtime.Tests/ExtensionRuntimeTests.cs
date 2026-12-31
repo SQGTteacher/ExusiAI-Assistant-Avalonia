@@ -73,6 +73,33 @@ public sealed class ExtensionRuntimeTests
     }
 
     [Fact]
+    public async Task DiscoverWithFilter_ExcludesRecoveryIsolatedPackageBeforeRuntimeCreatesOrStartsSlots()
+    {
+        var root = CreatePackageRoot();
+        try
+        {
+            var blockedDirectory = Path.Combine(root, "blocked.plugin");
+            Directory.CreateDirectory(blockedDirectory);
+            File.Copy(
+                typeof(ExusiAI.Extension.TestPlugin.TestPlugin).Assembly.Location,
+                Path.Combine(blockedDirectory, "ExusiAI.Extension.TestPlugin.dll"));
+            File.WriteAllText(Path.Combine(blockedDirectory, "package.json"),
+                Manifest.Replace("\"id\": \"test.plugin\"", "\"id\": \"blocked.plugin\"", StringComparison.Ordinal));
+
+            await using var runtime = CreateRuntime();
+            await runtime.DiscoverAsync([root],
+                package => !string.Equals(package.Manifest.Id, "blocked.plugin", StringComparison.OrdinalIgnoreCase));
+
+            Assert.Equal("test.plugin", Assert.Single(runtime.Entries).Package.Manifest.Id);
+            Assert.Empty(runtime.DiscoveryFailures);
+            await runtime.StartAsync([]);
+            Assert.Equal(PackageState.Running, Assert.Single(runtime.Entries).State);
+            await Assert.ThrowsAsync<KeyNotFoundException>(() => runtime.SetEnabledAsync("blocked.plugin", true));
+        }
+        finally { TryDelete(root); }
+    }
+
+    [Fact]
     public async Task UnknownPackageIsRejected()
     {
         var root = CreatePackageRoot();

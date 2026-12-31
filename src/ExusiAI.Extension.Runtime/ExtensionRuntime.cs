@@ -52,7 +52,19 @@ public sealed class ExtensionRuntime : IAsyncDisposable
     public Task DiscoverAsync(string packagesRoot, CancellationToken cancellationToken = default) =>
         DiscoverAsync([packagesRoot], cancellationToken);
 
-    public async Task DiscoverAsync(IEnumerable<string> packageRoots, CancellationToken cancellationToken = default)
+    public Task DiscoverAsync(IEnumerable<string> packageRoots, CancellationToken cancellationToken = default) =>
+        DiscoverCoreAsync(packageRoots, packageFilter: null, cancellationToken);
+
+    /// <summary>按宿主的只读隔离策略筛选候选；被排除的包不创建槽位，也不会进入启动阶段。</summary>
+    public Task DiscoverAsync(IEnumerable<string> packageRoots, Func<DiscoveredPackage, bool> packageFilter,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(packageFilter);
+        return DiscoverCoreAsync(packageRoots, packageFilter, cancellationToken);
+    }
+
+    private async Task DiscoverCoreAsync(IEnumerable<string> packageRoots, Func<DiscoveredPackage, bool>? packageFilter,
+        CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         ArgumentNullException.ThrowIfNull(packageRoots);
@@ -72,6 +84,7 @@ public sealed class ExtensionRuntime : IAsyncDisposable
                 failures.AddRange(result.Failures);
                 foreach (var package in result.Packages)
                 {
+                    if (packageFilter is not null && !packageFilter(package)) continue;
                     if (packageIds.Add(package.Manifest.Id)) packages.Add(package);
                     else failures.Add(new(package.RootPath, "duplicate-id", $"Package id '{package.Manifest.Id}' was already discovered in another package root."));
                 }

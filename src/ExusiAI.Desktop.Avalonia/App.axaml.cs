@@ -168,8 +168,7 @@ public partial class App : global::ClassIsland.App
         logger.LogInformation("ExusiAI Avalonia host starting. Logs: {LogsDirectory}", paths.LogsDirectory);
         // 在扫描插件前恢复上次被中断的目录事务；失败只保留 journal，不阻塞宿主且不把临时目录当正式包。
         var recoveryReport = PluginPackageTransactions.RecoverInterrupted(paths, logger);
-        var blockAllPluginsForRecovery = recoveryReport.HasErrors
-            && recoveryReport.UnresolvedPackageIds.Count == 0 && recoveryReport.UnresolvedRoots.Count == 0;
+        var blockAllPluginsForRecovery = PluginStartupIsolation.BlocksAll(recoveryReport);
 
         // 会话门面必须在插件运行时之前注册：插件 StartAsync 会立刻读它表达"会话应运行"。
         sessionHost = new ClassIslandSessionHost(logger);
@@ -204,9 +203,7 @@ public partial class App : global::ClassIsland.App
 
         // 启动恢复报告是硬闸门：未解决的包身份/目录只读隔离、不进入运行时自动加载；其他已恢复/未涉及的包正常启动。
         var blockedPackages = result.Packages.Where(package =>
-            blockAllPluginsForRecovery
-            || recoveryReport.UnresolvedPackageIds.Contains(package.Manifest.Id)
-            || recoveryReport.UnresolvedRoots.Contains(Path.GetFullPath(package.RootPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))).ToArray();
+            PluginStartupIsolation.IsBlocked(package, recoveryReport, blockAllPluginsForRecovery)).ToArray();
         if (blockedPackages.Length > 0)
         {
             result = result with { Packages = result.Packages.Where(package => !blockedPackages.Contains(package)).ToImmutableArray() };
@@ -273,7 +270,7 @@ public partial class App : global::ClassIsland.App
         // 主窗口先可见可交互，插件就绪后再回 UI 线程挂载导航与托盘命令。
         if (desktop.MainWindow is MainWindow shell)
         {
-            StartRuntimeInBackground(discovery, paths, result, shell);
+            StartRuntimeInBackground(discovery, paths, result, shell, recoveryReport, blockAllPluginsForRecovery);
         }
         // 嵌入模式（EmbeddedOptions != null）下 StartSessionAsync 的异常会被上游吞掉，
         // 只通过这个事件外抛；订阅它，会话起不来时至少能在日志里看到原因。
@@ -289,7 +286,8 @@ public partial class App : global::ClassIsland.App
     /// GetAwaiter().GetResult() 同步等待，等于把插件启停的全部 IO 和程序集加载压在 UI 线程上。
     /// </summary>
     private static void StartRuntimeInBackground(
-        PackageDiscoveryService discovery, AppPaths paths, PackageDiscoveryResult result, MainWindow shell)
+        PackageDiscoveryService discovery, AppPaths paths, PackageDiscoveryResult result, MainWindow shell,
+        PackageRecoveryReport recoveryReport, bool blockAllPluginsForRecovery)
     {
         if (loggerFactory is null || logger is null)
         {
@@ -310,7 +308,9 @@ public partial class App : global::ClassIsland.App
             PluginFailure[] failures;
             try
             {
-                await extensionRuntime.DiscoverAsync(paths.PackagesDirectory).ConfigureAwait(false);
+                // 运行时会在后台重新扫描真实目录，不能只过滤外壳的初始列表；同一隔离规则直接约束其发现。
+                await extensionRuntime.DiscoverAsync([paths.PackagesDirectory],
+                    package => !PluginStartupIsolation.IsBlocked(package, recoveryReport, blockAllPluginsForRecovery)).ConfigureAwait(false);
                 await extensionRuntime.StartAsync(disabled).ConfigureAwait(false);
                 failures = PluginRecovery.Recover(extensionRuntime, paths.LogsDirectory, logger);
             }

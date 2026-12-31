@@ -78,16 +78,15 @@ internal static class AtomicFileWriter
 
         var tempPath = fullPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         var replaced = false;
-        var text = Utf8NoBom.GetString(content);
         try
         {
             using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            using (var writer = new StreamWriter(stream, Utf8NoBom, 4096, leaveOpen: true))
             {
                 Fault(AtomicWriteStage.BeforeWrite, tempPath);
-                writer.Write(text);
+                // 配置备份必须逐字节保全；编码转换只属于 WriteAllText，不能适用于任意旧档字节。
+                stream.Write(content, 0, content.Length);
                 Fault(AtomicWriteStage.AfterWriteBeforeWriterFlush, tempPath);
-                writer.Flush();
+                stream.Flush();
                 Fault(AtomicWriteStage.AfterWriterFlush, tempPath);
                 stream.Flush(true);
                 Fault(AtomicWriteStage.AfterFileFlush, tempPath);

@@ -30,6 +30,38 @@ public sealed class ConfigureFileHelperAtomicTests
         }
     }
 
+    [Fact]
+    public void WriteAllBytes_PreservesBomMarkedUtf16BackupAndArbitraryBytesWithoutTranscoding()
+    {
+        var directory = CreateTempDirectory();
+        try
+        {
+            var oldPayload = new UnicodeEncoding(bigEndian: false, byteOrderMark: true).GetPreamble()
+                .Concat(Encoding.Unicode.GetBytes(JsonSerializer.Serialize(new[] { "old-utf16" }))).ToArray();
+            var newPayload = new UnicodeEncoding(bigEndian: false, byteOrderMark: true).GetPreamble()
+                .Concat(Encoding.Unicode.GetBytes(JsonSerializer.Serialize(new[] { "new-utf16" }))).ToArray();
+            var path = Path.Combine(directory, "Settings.json");
+
+            AtomicFileWriter.WriteAllBytes(path, oldPayload, createBackup: false);
+            AtomicFileWriter.WriteAllBytes(path, newPayload, createBackup: true);
+
+            Assert.Equal(newPayload, File.ReadAllBytes(path));
+            Assert.Equal(oldPayload, File.ReadAllBytes(path + ".bak"));
+            Assert.Equal(new[] { "new-utf16" }, ReadSaved(path));
+            Assert.Equal(new[] { "old-utf16" }, ReadSaved(path + ".bak"));
+
+            var arbitrary = new byte[] { 0xFF, 0xFE, 0x00, 0x80, 0x7B, 0xFF, 0x0A };
+            var arbitraryPath = Path.Combine(directory, "opaque.bin");
+            AtomicFileWriter.WriteAllBytes(arbitraryPath, arbitrary, createBackup: false);
+            Assert.Equal(arbitrary, File.ReadAllBytes(arbitraryPath));
+            Assert.Empty(Directory.GetFiles(directory, "*.tmp"));
+        }
+        finally
+        {
+            DeleteTempDirectory(directory);
+        }
+    }
+
     public static IEnumerable<object[]> WriteFaultStages()
     {
         yield return new object[] { (int)AtomicWriteStage.BeforeWrite };

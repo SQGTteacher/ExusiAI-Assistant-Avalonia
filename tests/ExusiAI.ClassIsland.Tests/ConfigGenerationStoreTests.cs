@@ -71,6 +71,41 @@ public sealed class ConfigGenerationStoreTests
     }
 
     [Fact]
+    public void Commit_WithBomUtf16OldGeneration_BacksUpExactBytesAndPublishesAllNewFiles()
+    {
+        var root = CreateTempDirectory();
+        try
+        {
+            var utf16 = new UnicodeEncoding(bigEndian: false, byteOrderMark: true);
+            var oldBytes = new Dictionary<string, byte[]>();
+            foreach (var name in Names)
+            {
+                var path = Path.Combine(root, name);
+                File.WriteAllText(path, JsonSerializer.Serialize(new[] { "old-" + name }), utf16);
+                oldBytes[name] = File.ReadAllBytes(path);
+                Assert.Equal(new byte[] { 0xFF, 0xFE }, oldBytes[name].Take(2));
+            }
+            var store = new ConfigGenerationStore(root);
+
+            store.Commit(BuildFiles(root, "new"));
+
+            AssertGeneration(root, "new");
+            foreach (var name in Names)
+            {
+                Assert.Equal(oldBytes[name], File.ReadAllBytes(Path.Combine(root, name + ".bak")));
+                Assert.Empty(Directory.GetFiles(root, name + "*.tmp"));
+            }
+            Assert.False(File.Exists(store.JournalPath));
+        }
+        finally
+        {
+            AtomicFileWriter.FaultInjector = null;
+            ConfigGenerationStore.TestFaultInjector = null;
+            DeleteTempDirectory(root);
+        }
+    }
+
+    [Fact]
     public void Recover_PreparedAfterCrashBeforeAnyReplace_RestoresOldGeneration()
     {
         var root = CreateTempDirectory();
