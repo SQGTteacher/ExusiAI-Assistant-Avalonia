@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
@@ -162,8 +162,12 @@ public class ComponentsService : ObservableRecipient, IComponentsService
 
     public void SaveConfig()
     {
-        ConfigureFileHelper.SaveConfig(CurrentConfigFullPath, CurrentComponents);
+        ConfigureFileHelper.SaveConfig(ConfigFilePath, CurrentComponents);
     }
+
+    internal string ConfigFilePath => CurrentConfigFullPath;
+
+    internal byte[] CreateConfigSnapshot() => ConfigureFileHelper.SerializeConfigToUtf8(CurrentComponents);
 
     public IReadOnlyList<string> ComponentConfigs
     {

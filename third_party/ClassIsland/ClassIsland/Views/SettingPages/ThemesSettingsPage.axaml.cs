@@ -6,8 +6,8 @@ using System.Threading.Tasks;
 using System.Windows;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
-using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using Avalonia.Platform.Storage;
 using ClassIsland.Core;
 using ClassIsland.Core.Abstractions.Controls;
 using ClassIsland.Core.Abstractions.Services;
@@ -35,6 +35,10 @@ namespace ClassIsland.Views.SettingPages;
 [SettingsPageInfo("classisland.themes", "主题", "\ue6af", "\ue6ae")]
 public partial class ThemesSettingsPage : SettingsPageBase
 {
+    private bool _isChangingThemeEnabled;
+    private IDisposable? marketExceptionSubscription;
+    private int marketExceptionEpoch;
+
     public ThemesSettingsViewModel ViewModel { get; } = IAppHost.GetService<ThemesSettingsViewModel>();
 
     public ThemesSettingsPage()
@@ -42,17 +46,33 @@ public partial class ThemesSettingsPage : SettingsPageBase
 
         InitializeComponent();
         DataContext = this;
-        ViewModel.PluginMarketService.ObservableForProperty(x => x.Exception)
-            .Subscribe(_ =>
+        Loaded += ThemesSettingsPage_OnLoaded;
+        Unloaded += ThemesSettingsPage_OnUnloaded;
+    }
+
+    private void ThemesSettingsPage_OnLoaded(object? sender, RoutedEventArgs e)
+    {
+        marketExceptionSubscription?.Dispose();
+        var epoch = ++marketExceptionEpoch;
+        var market = ViewModel.PluginMarketService;
+        marketExceptionSubscription = market.ObservableForProperty(x => x.Exception).Subscribe(_ =>
+        {
+            var exception = market.Exception;
+            if (exception is null) return;
+            Dispatcher.UIThread.Post(() =>
             {
-                if (ViewModel.PluginMarketService.Exception == null)
-                {
-                    return;
-                }
-
-                this.ShowErrorToast("无法刷新市场", ViewModel.PluginMarketService.Exception);
+                if (epoch == marketExceptionEpoch && marketExceptionSubscription is not null
+                    && ReferenceEquals(market.Exception, exception))
+                    this.ShowErrorToast("无法刷新市场", exception);
             });
+        });
+    }
 
+    private void ThemesSettingsPage_OnUnloaded(object? sender, RoutedEventArgs e)
+    {
+        ++marketExceptionEpoch;
+        marketExceptionSubscription?.Dispose();
+        marketExceptionSubscription = null;
     }
 
     private void ButtonLoadThemes_OnClick(object sender, RoutedEventArgs e)
@@ -161,27 +181,53 @@ public partial class ThemesSettingsPage : SettingsPageBase
         ViewModel.SettingsService.Settings.IsThemeWarningVisible = false;
     }
 
-    private void ToggleButtonIsThemeEnabled_OnIsCheckedChanged(object? sender, RoutedEventArgs e)
+    private async void ToggleButtonIsThemeEnabled_OnIsCheckedChanged(object? sender, RoutedEventArgs e)
     {
+        if (_isChangingThemeEnabled)
+            return;
         if (sender is not ToggleSwitch { DataContext: KeyValuePair<string, ThemeInfo> kvp } switcher)
         {
             return;
         }
 
-        if (switcher.IsChecked.Equals(true) && !ViewModel.XamlThemeService.EnabledThemes.Contains(kvp.Key))
-        {
-            ViewModel.XamlThemeService.EnabledThemes.Add(kvp.Key);
-        }
+        var isEnabled = ViewModel.XamlThemeService.EnabledThemes.Contains(kvp.Key);
+        var requested = switcher.IsChecked == true;
+        if (requested == isEnabled)
+            return;
 
-        if (switcher.IsChecked.Equals(true))
-            return;
-        if (ViewModel.XamlThemeService.EnabledThemes.Count <= 1)
+        _isChangingThemeEnabled = true;
+        try
         {
-            this.ShowWarningToast("您必须启用至少一个主题，以保证主界面有显示样式可用。");
-            Dispatcher.UIThread.InvokeAsync(() => switcher.IsChecked = true);
-            return;
+            var result = await ViewModel.XamlThemeService.SetThemeEnabledAsync(kvp.Key, requested);
+            var reloaded = result.Status is XamlThemeChangeStatus.Applied
+                or XamlThemeChangeStatus.RolledBack
+                or XamlThemeChangeStatus.FallbackApplied
+                or XamlThemeChangeStatus.Failed
+                or XamlThemeChangeStatus.PreferenceSaved;
+
+            var actual = ViewModel.XamlThemeService.EnabledThemes.Contains(kvp.Key);
+            if ((switcher.IsChecked == true) != actual)
+                switcher.IsChecked = actual;
+            if (reloaded)
+                ViewModel.UpdateMergedThemes();
+
+            if (result.Status is XamlThemeChangeStatus.Rejected or XamlThemeChangeStatus.Busy
+                or XamlThemeChangeStatus.PreferenceSaved)
+                this.ShowWarningToast(result.Message);
+            else if (!result.Succeeded)
+                this.ShowErrorToast(result.Message);
         }
-        ViewModel.XamlThemeService.EnabledThemes.Remove(kvp.Key);
+        catch (Exception ex)
+        {
+            this.ShowErrorToast("无法更改主题启用状态", ex);
+            var actual = ViewModel.XamlThemeService.EnabledThemes.Contains(kvp.Key);
+            if ((switcher.IsChecked == true) != actual)
+                switcher.IsChecked = actual;
+        }
+        finally
+        {
+            _isChangingThemeEnabled = false;
+        }
     }
 
     private void ButtonOpenThemeLoadOrderDrawer_OnClick(object? sender, RoutedEventArgs e)

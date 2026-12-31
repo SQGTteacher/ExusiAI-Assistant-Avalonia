@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using Avalonia.Media;
 using ClassIsland.Core;
@@ -15,4 +15,7 @@ public partial class AppearanceSettingsViewModel(SettingsService settingsService
         new([..FontManager.Current.SystemFonts, MainWindow.DefaultFontFamily]);
     
     public SettingsService SettingsService { get; } = settingsService;
+
+    /// <summary>嵌入 ExusiAI 时，明暗主题由宿主统一接管。</summary>
+    public bool IsEmbedded => (Avalonia.Application.Current as ClassIsland.App)?.EmbeddedOptions is not null;
 }

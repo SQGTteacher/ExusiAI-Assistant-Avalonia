@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Immutable;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using Avalonia;
@@ -26,6 +27,22 @@ public partial class App : global::ClassIsland.App
     private static ExtensionRuntime? runtime;
     private static ClassIslandSessionHost? sessionHost;
     private static AvaloniaExtensionCoordinator? coordinator;
+    private static WindowsShutdownBlockReason? shutdownBlockReason;
+    private static int finalRuntimeShutdownPosted;
+    private bool restartInProgress;
+    private bool restartSuccessorStarted;
+    private static readonly TimeSpan RestartArmedTimeout = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// 保守闸门：在持久交接记录、新实例启动就绪确认和一次性安全恢复入口尚未实现前，禁止走有风险的自动重启。
+    /// 这不影响手动退出/重新打开；不得在没有补齐并端到端验证这些机制时改为 true。
+    /// </summary>
+    internal static bool AutomaticRestartEnabled => false;
+
+    internal static string AutomaticRestartDisabledMessage =>
+        "自动重启已暂时停用：当前版本尚未具备提交后的持久交接记录、启动就绪确认和一次性安全恢复入口。" +
+        "若旧实例退出后新实例未能启动，可能没有可用的回退实例。" + Environment.NewLine + Environment.NewLine +
+        "请先确认当前修改已保存，再从托盘选择“退出 ExusiAI”，待程序完全退出后手动重新打开。本次操作未关闭当前窗口，也未停止正在运行的插件。";
 
     /// <summary>插件运行时；插件页据此真正启动/停止插件，而不只是改配置。</summary>
     internal static ExtensionRuntime? Runtime => runtime;
@@ -61,7 +78,7 @@ public partial class App : global::ClassIsland.App
         // 所以设计令牌与共享样式必须在这里显式注册，否则页面拿到的全是上游默认配色。
         LoadShellResources();
         // 主题必须在任何页面构造之前生效，否则首帧会用深色令牌画一遍再重绘。
-        ThemeService.Apply(ThemeService.Parse(AppSettingsStore.Load().Theme));
+        ThemeService.Initialize(AppSettingsStore.Load().Theme);
         StartupTrace.Mark("app-init");
     }
 
@@ -149,6 +166,10 @@ public partial class App : global::ClassIsland.App
         });
         logger = loggerFactory.CreateLogger("ExusiAI.Desktop.Avalonia");
         logger.LogInformation("ExusiAI Avalonia host starting. Logs: {LogsDirectory}", paths.LogsDirectory);
+        // 在扫描插件前恢复上次被中断的目录事务；失败只保留 journal，不阻塞宿主且不把临时目录当正式包。
+        var recoveryReport = PluginPackageTransactions.RecoverInterrupted(paths, logger);
+        var blockAllPluginsForRecovery = recoveryReport.HasErrors
+            && recoveryReport.UnresolvedPackageIds.Count == 0 && recoveryReport.UnresolvedRoots.Count == 0;
 
         // 会话门面必须在插件运行时之前注册：插件 StartAsync 会立刻读它表达"会话应运行"。
         sessionHost = new ClassIslandSessionHost(logger);
@@ -157,9 +178,14 @@ public partial class App : global::ClassIsland.App
         EmbeddedStarted += (_, _) =>
         {
             sessionHost!.OnSessionReady();
+            // MainWindow 加载时会先按 ClassIsland 自己的偏好 SetTheme；宿主已经接管时
+            // 在会话就绪后再覆盖一次，确保启动首帧之后仍是 ExusiAI 的主题和强调色。
+            ThemeService.ApplyToEmbeddedClassIsland();
             StartupTrace.Mark("session-ready");
             StartupTrace.ReportOnce();
         };
+        // ClassIsland 页面里的重启只抛嵌入事件；由宿主负责安全退出并带上原参数重启。
+        EmbeddedRestartRequested += OnEmbeddedRestartRequested;
 
         var discovery = new PackageDiscoveryService(
             new ManifestParser(),
@@ -176,6 +202,25 @@ public partial class App : global::ClassIsland.App
             result = new(ImmutableArray<DiscoveredPackage>.Empty, ImmutableArray<PackageDiscoveryFailure>.Empty);
         }
 
+        // 启动恢复报告是硬闸门：未解决的包身份/目录只读隔离、不进入运行时自动加载；其他已恢复/未涉及的包正常启动。
+        var blockedPackages = result.Packages.Where(package =>
+            blockAllPluginsForRecovery
+            || recoveryReport.UnresolvedPackageIds.Contains(package.Manifest.Id)
+            || recoveryReport.UnresolvedRoots.Contains(Path.GetFullPath(package.RootPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))).ToArray();
+        if (blockedPackages.Length > 0)
+        {
+            result = result with { Packages = result.Packages.Where(package => !blockedPackages.Contains(package)).ToImmutableArray() };
+            foreach (var blocked in blockedPackages)
+            {
+                logger.LogWarning("Plugin {Id} at {Path} is isolated because its recovery transaction is unresolved; automatic load skipped.", blocked.Manifest.Id, blocked.RootPath);
+            }
+        }
+        else if (blockAllPluginsForRecovery)
+        {
+            logger.LogWarning("Plugin package recovery reported unresolved errors without a specific package; automatic loading is skipped for this start while the host remains usable.");
+            result = result with { Packages = ImmutableArray<DiscoveredPackage>.Empty };
+        }
+
         foreach (var package in result.Packages)
         {
             logger.LogInformation("Discovered plugin package {Id} at {Path}", package.Manifest.Id, package.RootPath);
@@ -187,33 +232,35 @@ public partial class App : global::ClassIsland.App
         }
 
         desktop.MainWindow = new MainWindow(result.Packages.Select(package => package.Manifest.Id).ToArray());
-        // 系统关机/注销：这个处理器运行在 WM_QUERYENDSESSION 里。Windows 要求立即返回，
-        // 5 秒后就会提示"有程序阻止关机"并允许强行终止，所以我们自己的 6 秒兜底在这条
-        // 路径上根本来不及生效。因此这里只把已缓存的最新配置写盘（几百字节），
-        // 页面解绑与插件停机留给随后的 Exit——那里本来就是"先摘页面、后停会话"。
-        desktop.ShutdownRequested += (_, _) =>
+        // 系统关机/注销查询：Avalonia 11.3.23 在 WM_QUERYENDSESSION 内同步触发本事件，不会等待 WM_ENDSESSION。
+        // 这里只做两件即时的事：明确否决未提交查询，并登记 Windows 可见的阻止原因。不能读盘/写盘、冻结写入、等待任务或自行关停：
+        // 此刻系统尚未提交，其他应用仍可能取消注销；平台 WndProc 正等待本回调返回，慢盘会直接拖住查询。运行中的自动保存保持原样，
+        // 用户可取消注销继续使用；要关机/注销，应先走普通退出（它会异步准备并经正常清理停插件），待进程完全退出后重试。
+        desktop.ShutdownRequested += (_, e) =>
         {
-            try
-            {
-                AppSettingsStore.Flush();
-            }
-            catch (Exception exception)
-            {
-                logger?.LogWarning(exception, "Failed to flush settings while handling system shutdown.");
-            }
+            e.Cancel = true;
+            shutdownBlockReason ??= WindowsShutdownBlockReason.TryRegister(desktop.MainWindow, logger);
+            logger?.LogWarning("System shutdown query vetoed before WM_ENDSESSION: the running session and plugins remain untouched; quit ExusiAI normally before retrying logout/shutdown.");
         };
 
         desktop.Exit += (_, _) =>
         {
+            shutdownBlockReason?.Dispose();
+            shutdownBlockReason = null;
             // 顺序不能调换：先把页面从视觉树摘下，再停 ClassIsland 会话。
             // 反过来的话，窗口销毁阶段解绑 ClassIsland 控件时服务已经没了，
-            // 模板绑定会抛 ArgumentException 并直接终止进程。
-            (desktop.MainWindow as MainWindow)?.DetachAllPages();
+            var exitingShell = desktop.MainWindow as MainWindow;
+            if (exitingShell is not null && !exitingShell.DetachAllPages(out var detachError))
+            {
+                logger?.LogWarning("Host exit could not cleanly detach all cached pages: {Error}", detachError);
+            }
             // 退出前先冻结会话门面，否则插件 StopAsync 又会尝试挂起一个正在停机的会话。
             sessionHost?.BeginShutdown();
             coordinator?.Dispose();
             coordinator = null;
             StopRuntime();
+            // 这里刻意不 Release 单实例 Mutex：Exit 回调返回时进程和服务收尾可能还没真正结束。
+            // 只有 OS 在进程终止时释放（等待者收到 AbandonedMutexException）才允许已提交候选接管。
         };
 
         // 托盘必须先建好：插件贡献的托盘命令要追加到同一个 NativeMenu，
@@ -368,6 +415,468 @@ public partial class App : global::ClassIsland.App
         }
     }
 
+    /// <summary>
+    /// ClassIsland 的 Restart() 在嵌入模式下只抛 EmbeddedRestartRequested。宿主先预存自身设置，
+    /// 拉起必须在 App 初始化前 armed 并阻塞等锁的继任候选；armed 后严格保存 ClassIsland 状态。
+    /// 此时仍未改动旧宿主页面/会话，失败可取消候选并继续使用。两者都成功才发 commit 并走正常退出。
+    /// </summary>
+    private void OnEmbeddedRestartRequested(object? sender, EventArgs e)
+    {
+        var arguments = EmbeddedRestartArguments?.ToArray() ?? Array.Empty<string>();
+        if (!AutomaticRestartEnabled)
+        {
+            logger?.LogWarning("ClassIsland requested a restart, but automatic restart is safely disabled until durable handoff/recovery exists. No candidate was started and the current host remains usable.");
+            global::Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime { MainWindow: MainWindow shell })
+                    shell.ShowHostError("请手动重启 ExusiAI", AutomaticRestartDisabledMessage);
+            });
+            return;
+        }
+
+        logger?.LogInformation("ClassIsland requested a host restart: {Arguments}", string.Join(' ', arguments));
+        global::Avalonia.Threading.Dispatcher.UIThread.Post(() => _ = RestartHostAsync(arguments));
+    }
+
+    private async Task RestartHostAsync(string[] arguments)
+    {
+        if (ApplicationLifetime is not IClassicDesktopStyleApplicationLifetime { MainWindow: MainWindow shell })
+        {
+            logger?.LogWarning("ClassIsland restart ignored: the host shell is not available.");
+            return;
+        }
+
+        if (shell.ShutdownPhase != HostShutdownPhase.Running || restartInProgress || restartSuccessorStarted ||
+            !Program.HasRestartInstanceOwnership)
+        {
+            logger?.LogWarning("ClassIsland restart ignored: host shutdown phase is {Phase}.", shell.ShutdownPhase);
+            return;
+        }
+
+        restartInProgress = true;
+        shell.BeginRestartPreparation();
+        RestartSuccessorAttempt? pending = null;
+        var committed = false;
+        var runtimePrepared = false;
+        ExusiAI.Extension.Abstractions.IExtensionStopPreparationLease? preparedLease = null;
+        var ciStatePrepared = false;
+        try
+        {
+            logger?.LogInformation("Restarting ExusiAI for ClassIsland with {Count} argument(s).", arguments.Length);
+
+            // 可回滚阶段：只写盘并启动仍在等锁、尚未初始化 App 的候选。不摘页、不停会话。
+            if (!shell.TryPersistForShutdown(out var saveError))
+            {
+                ShowRestartFailure(
+                    shell,
+                    "无法重启 ExusiAI：当前设置未能写入磁盘，应用未退出。请检查数据目录的写入权限或磁盘空间后重试。",
+                    saveError);
+                return;
+            }
+
+            try
+            {
+                pending = Program.StartRestartSuccessor(arguments);
+            }
+            catch (Exception exception)
+            {
+                logger?.LogError(exception, "Failed to start the restarted ExusiAI process.");
+                ShowRestartFailure(
+                    shell,
+                    "无法重启 ExusiAI：新实例未能启动，应用未退出。",
+                    exception.Message);
+                return;
+            }
+
+            var attempt = pending;
+            logger?.LogInformation("Waiting up to {Timeout} for the restart candidate to arm before app/service initialization.", RestartArmedTimeout);
+            var armed = await Task.Run(() => attempt.WaitForArmed(RestartArmedTimeout));
+            if (!armed.IsArmed)
+            {
+                var reason = armed.Outcome == RestartArmOutcome.ExitedBeforeArmed
+                    ? $"新实例在准备接管前退出（退出码 {armed.ExitCode?.ToString() ?? "未知"}），已等待 {armed.Elapsed.TotalSeconds:0.0} 秒。"
+                    : $"等待新实例准备接管超过 {RestartArmedTimeout.TotalSeconds:0} 秒，已取消该实例。";
+                logger?.LogError("Restart candidate did not arm: {Outcome} after {Elapsed} ms ({Reason}).", armed.Outcome, armed.Elapsed.TotalMilliseconds, reason);
+                pending = null;
+                await CancelRestartAttemptAsync(attempt);
+                ShowRestartFailure(shell, "无法重启 ExusiAI：新实例未能在旧实例退出前准备好接管，应用未退出。", reason);
+                return;
+            }
+
+            logger?.LogInformation("Restart candidate armed after {Elapsed} ms and is blocked on the mutex; freezing plugins and strictly saving ClassIsland state before commit.", armed.Elapsed.TotalMilliseconds);
+            if (runtime is { } preparingRuntime)
+            {
+                ExtensionStopPreparationResult preparation;
+                preparation = await AwaitRuntimePreparationForStopAsync(
+                    token => preparingRuntime.PrepareForStopAsync(ExtensionStopReason.Restart, token),
+                    TimeSpan.FromSeconds(5), "插件保存等待超时，应用未退出。", logger).ConfigureAwait(true);
+                if (!preparation.IsDurable)
+                {
+                    // 失败/超时由运行时按本轮参与者撤销；不在这里再次全量解除后来者。
+                    pending = null;
+                    await CancelRestartAttemptAsync(attempt);
+                    ShowRestartFailure(shell, "无法重启 ExusiAI：插件尚未完成安全保存，应用未退出，可稍后重试。", preparation.Message);
+                    return;
+                }
+                runtimePrepared = true;
+                preparedLease = preparation.Lease;
+            }
+            try
+            {
+                // 预提交只保存运行中会话会落盘的状态；全成功即冻结 CI 自动保存，失败会释放并整代回滚。
+                // 与正常准备共用可等待入口，慢写/在途许可等待不再占住 UI；取消只撤销尚未完成的本次保存。
+                using var stateSaveBudget = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                await SaveEmbeddedStateForRestartAsync(stateSaveBudget.Token).ConfigureAwait(true);
+                ciStatePrepared = true;
+            }
+            catch (Exception exception)
+            {
+                logger?.LogError(exception, "Could not save the ClassIsland session state before committing restart.");
+                pending = null;
+                await CancelRestartAttemptAsync(attempt);
+                ShowRestartFailure(
+                    shell,
+                    "无法重启 ExusiAI：ClassIsland 当前状态未能保存，应用未退出。",
+                    exception.Message);
+                return;
+            }
+
+            // 保存期间候选理论上仍可能自行崩溃；提交前再次核对，尽量不把唯一继任者交给已死进程。
+            if (!attempt.IsProcessAlive)
+            {
+                pending = null;
+                await CancelRestartAttemptAsync(attempt);
+                ShowRestartFailure(shell, "无法重启 ExusiAI：新实例在提交前已退出，应用未退出。", null);
+                return;
+            }
+
+            try
+            {
+                attempt.SignalCommit();
+            }
+            catch (Exception exception)
+            {
+                logger?.LogError(exception, "Could not signal the commit point to the restart candidate.");
+                pending = null;
+                await CancelRestartAttemptAsync(attempt);
+                ShowRestartFailure(shell, "无法重启 ExusiAI：无法确认新实例接管，应用未退出。", exception.Message);
+                return;
+            }
+
+            // 提交点：之后不能回滚。旧进程不显式 Release Mutex；只有它真正终止时由 OS 遗弃，
+            // 候选收到 AbandonedMutexException 且已见 commit 才能继续正常初始化。旧实例不调用挂起。
+            committed = true;
+            restartSuccessorStarted = true;
+            pending = null;
+            attempt.Dispose();
+            logger?.LogInformation("Restart commit signal sent; exiting through normal host cleanup for the armed successor.");
+            shell.EndRestartPreparation(reenableWindow: false);
+            MarkEmbeddedHostShuttingDown();
+            if (!shell.RequestExitAfterRestartCommit())
+                throw new InvalidOperationException("The committed restart could not start the normal host exit sequence.");
+        }
+        catch (Exception exception)
+        {
+            logger?.LogError(exception, "ClassIsland host restart failed unexpectedly.");
+            if (!committed)
+            {
+                if (pending is not null)
+                {
+                    var failedAttempt = pending;
+                    pending = null;
+                    await CancelRestartAttemptAsync(failedAttempt);
+                }
+
+                ShowRestartFailure(shell, "无法重启 ExusiAI：重启准备过程中发生错误，应用未退出。", exception.Message);
+            }
+            else
+            {
+                logger?.LogError("Restart was already committed; continuing the normal host exit path.");
+                try
+                {
+                    shell.EndRestartPreparation(reenableWindow: false);
+                    MarkEmbeddedHostShuttingDown();
+                    if (!shell.RequestExitAfterRestartCommit())
+                        logger?.LogError("Failed to start normal host shutdown after a committed restart.");
+                }
+                catch (Exception shutdownException)
+                {
+                    logger?.LogError(shutdownException, "Failed to finish shutting down the old host after a committed restart.");
+                }
+            }
+        }
+        finally
+        {
+            if (!restartSuccessorStarted)
+            {
+                if (runtimePrepared && preparedLease is not null)
+                {
+                    try { await preparedLease.CancelAsync(); }
+                    catch (Exception exception) { logger?.LogWarning(exception, "Failed to unfreeze plugins after cancelled restart."); }
+                }
+                if (ciStatePrepared && Application.Current is global::ClassIsland.App preparedCi)
+                {
+                    try { preparedCi.ReleaseEmbeddedStateAfterCancelledRestartSave(); }
+                    catch (Exception exception) { logger?.LogError(exception, "Failed to release frozen ClassIsland state after cancelled restart."); }
+                }
+                restartInProgress = false;
+                shell.CancelRestartPreparation();
+            }
+        }
+    }
+
+    /// <summary>取消候选先发 cancel 让其自行退出；只有超时仍存活才 Kill 兜底，之后才释放通道。</summary>
+    private async Task CancelRestartAttemptAsync(RestartSuccessorAttempt attempt)
+    {
+        try
+        {
+            attempt.SignalCancel();
+        }
+        catch (Exception exception)
+        {
+            logger?.LogWarning(exception, "Failed to signal cancellation to the restart candidate.");
+        }
+
+        var exited = await Task.Run(() => attempt.WaitForExitAfterCancel(TimeSpan.FromSeconds(2)));
+        if (!exited)
+        {
+            try
+            {
+                if (!attempt.Process.HasExited)
+                    attempt.Process.Kill();
+                attempt.WaitForExitAfterCancel(TimeSpan.FromSeconds(1));
+            }
+            catch (Exception exception)
+            {
+                logger?.LogWarning(exception, "Failed to terminate the cancelled restart candidate after its exit grace period.");
+            }
+        }
+
+        try
+        {
+            attempt.Dispose();
+        }
+        catch (Exception exception)
+        {
+            logger?.LogWarning(exception, "Failed to release restart candidate handles.");
+        }
+    }
+
+
+    private void ShowRestartFailure(MainWindow shell, string summary, string? detail)
+    {
+        logger?.LogError("Restart aborted: {Summary} {Detail}", summary, detail);
+        shell.ShowHostError(
+            "无法重启 ExusiAI",
+            string.IsNullOrWhiteSpace(detail) ? summary : $"{summary}\n\n{detail}");
+    }
+
+    /// <summary>
+    /// 预算等待的结构化结果。CompletedWithinBudget=false 时，LateFaultObservation 必为已在监听
+    /// 原始 stop 的续延；它只会在迟到故障时成功完成，调用方/测试可据此确认迟到异常已被观察。
+    /// </summary>
+    internal readonly record struct RuntimeStopWaitResult(bool CompletedWithinBudget, Task? LateFaultObservation);
+
+    /// <summary>准备等待的结构化结果；预算超时后LateObservation只在原准备任务结束时完成，并负责释放预算令牌源。</summary>
+    internal readonly record struct RuntimePreparationWaitResult(ExtensionStopPreparationResult Result, Task? LateObservation);
+
+    /// <summary>重启和普通退出共用同一准备预算入口；只有预算到期才是宿主等待超时。</summary>
+    internal static async Task<ExtensionStopPreparationResult> AwaitRuntimePreparationForStopAsync(
+        Func<CancellationToken, Task<ExtensionStopPreparationResult>> prepare,
+        TimeSpan budget, string cancellationMessage, ILogger? logger = null)
+        => (await AwaitRuntimePreparationWithObservationAsync(prepare, budget, cancellationMessage, logger).ConfigureAwait(true)).Result;
+
+    internal static async Task<RuntimePreparationWaitResult> AwaitRuntimePreparationWithObservationAsync(
+        Func<CancellationToken, Task<ExtensionStopPreparationResult>> prepare,
+        TimeSpan budget, string cancellationMessage, ILogger? logger = null)
+    {
+        ArgumentNullException.ThrowIfNull(prepare);
+        var preparationBudget = new CancellationTokenSource(budget);
+        Task<ExtensionStopPreparationResult>? pending = null;
+        var budgetTransferred = false;
+        try
+        {
+            pending = prepare(preparationBudget.Token);
+            // 只用同一个预算令牌触发宿主截止：底层即使不响应取消也必须在预算处交还 UI，其结果由迟到观察者消费。
+            return new(await pending.WaitAsync(preparationBudget.Token).ConfigureAwait(true), null);
+        }
+        catch (OperationCanceledException) when (preparationBudget.IsCancellationRequested && (pending is null || !pending.IsFaulted))
+        {
+            // 不检查 pending.IsCompleted：结果可能恰在截止竞态中成功，迟到句柄仍须被观察并撤销。
+            if (pending is not null)
+            {
+                var late = ObserveLateRuntimePreparationAsync(pending, preparationBudget, logger);
+                budgetTransferred = true;
+                return new(ExtensionStopPreparationResult.TimedOut(cancellationMessage), late);
+            }
+            return new(ExtensionStopPreparationResult.TimedOut(cancellationMessage), null);
+        }
+        catch (Exception exception)
+        {
+            // 包括插件自身抛出的 TimeoutException/主动取消/真实故障：这不是宿主预算到期，必须保留失败语义与原异常。
+            logger?.LogError(exception, "Plugin stop preparation failed before commit; keeping the host alive.");
+            var failed = ExtensionStopPreparationResult.Failed("插件准备发生异常：" + exception.Message + "。应用保持运行，可重试。");
+            if (pending is { IsCompleted: false })
+            {
+                // 任务仍在运行就必须保留预算令牌源并接管其后续结果/故障，不能提前 Dispose 或丢弃可能迟到的 Lease。
+                var late = ObserveLateRuntimePreparationAsync(pending, preparationBudget, logger);
+                budgetTransferred = true;
+                return new(failed, late);
+            }
+            return new(failed, null);
+        }
+        finally
+        {
+            // 只有没有迟到续延接管时才由本方法释放；已接管的令牌源在底层任务真正结束后由观察者释放。
+            if (!budgetTransferred) preparationBudget.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// 超时/提前失败后继续观察原准备任务直到真实结束：观察取消租约的失败、吞掉迟到故障避免逃逸，
+    /// 并在底层任务不再可能读取预算令牌后释放令牌源。成功返回的 Lease 已由 Host 提交，不经过这里。
+    /// </summary>
+    internal static async Task ObserveLateRuntimePreparationAsync(
+        Task<ExtensionStopPreparationResult> preparation, CancellationTokenSource preparationBudget, ILogger? logger = null)
+    {
+        try
+        {
+            var result = await preparation.ConfigureAwait(false);
+            var lease = result?.Lease;
+            if (lease is not null)
+            {
+                try
+                {
+                    await lease.CancelAsync().ConfigureAwait(false);
+                }
+                catch (Exception exception)
+                {
+                    // 租约撤销失败不能变成未观察异常，也不能重复撤销；记录后由运行时诊断保留残余未解冻事实。
+                    logger?.LogWarning(exception, "Failed to revoke late plugin stop-preparation lease after host timeout.");
+                }
+            }
+        }
+        catch (Exception exception)
+        {
+            // 迟到失败/取消只被观察，不让未处理异常逃逸；原等待已向调用方报告失败或超时。
+            logger?.LogWarning(exception, "Late plugin stop preparation ended with a fault after host returned.");
+        }
+        finally
+        {
+            preparationBudget.Dispose();
+        }
+    }
+
+    internal static async Task<bool> AwaitRuntimeStopWithinBudgetAsync(Task stop, TimeSpan budget) =>
+        (await AwaitRuntimeStopWithObservationAsync(stop, budget).ConfigureAwait(true)).CompletedWithinBudget;
+
+    /// <summary>预算等待的结构化实现；生产布尔入口丢弃超时续延，测试直接验证它确实存在并收到迟到故障。</summary>
+    internal static async Task<RuntimeStopWaitResult> AwaitRuntimeStopWithObservationAsync(Task stop, TimeSpan budget)
+    {
+        try
+        {
+            await stop.WaitAsync(budget).ConfigureAwait(true);
+            return new(true, null);
+        }
+        catch (TimeoutException)
+        {
+            // WaitAsync 既可能因预算到期抛 TimeoutException，也会原样传播已故障停任务自己的
+            // TimeoutException。后者是插件/清理失败，不能误记成"超过两秒"并吞进继续退出路径。
+            // 已完成的 stop 再次 await 会返回真实成功/原始异常/取消；只有仍未完成才归为预算到期。
+            if (stop.IsCompleted)
+            {
+                await stop.ConfigureAwait(true);
+                return new(true, null);
+            }
+            return new(false, ObserveLateRuntimeStopFault(stop));
+        }
+    }
+
+    internal static Task ObserveLateRuntimeStopFault(Task stop) =>
+        stop.ContinueWith(completed => _ = completed.Exception, CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+
+    /// <summary>
+    /// 正常停机已摘页并进入 Stopped 后调用：在 UI 调度器上异步等待插件清理，保留 UI 消息泵，
+    /// 让需要回到 UI 线程收尾的插件能完成 Stop/Dispose。两秒预算与旧同步等待一致；超时继续关闭，
+    /// 让既有 6 秒进程兜底负责最终退出。返回 false 时调用方走原生命周期兜底。
+    /// </summary>
+    internal static bool BeginFinalRuntimeShutdown()
+    {
+        if (Interlocked.Exchange(ref finalRuntimeShutdownPosted, 1) != 0) return true;
+        try
+        {
+            global::Avalonia.Threading.Dispatcher.UIThread.Post(() => _ = FinishRuntimeShutdownAsync());
+            return true;
+        }
+        catch (Exception exception)
+        {
+            Interlocked.Exchange(ref finalRuntimeShutdownPosted, 0);
+            logger?.LogWarning(exception, "Could not schedule asynchronous plugin shutdown; using the lifecycle fallback.");
+            return false;
+        }
+    }
+
+    private static async Task FinishRuntimeShutdownAsync()
+    {
+        try
+        {
+            shutdownBlockReason?.Dispose();
+            shutdownBlockReason = null;
+            try { sessionHost?.BeginShutdown(); }
+            catch (Exception exception) { logger?.LogWarning(exception, "ClassIsland shutdown gate could not be set before plugin stop."); }
+            try { coordinator?.Dispose(); }
+            catch (Exception exception) { logger?.LogWarning(exception, "Avalonia contribution cleanup failed before plugin stop."); }
+            coordinator = null;
+
+            if (runtime is { } stopping)
+            {
+                runtime = null;
+                logger?.LogInformation("Asynchronous plugin runtime shutdown started; the UI message pump remains available.");
+                try
+                {
+                    var stop = stopping.StopAsync();
+                    if (await AwaitRuntimeStopWithinBudgetAsync(stop, TimeSpan.FromSeconds(2)).ConfigureAwait(true))
+                    {
+                        logger?.LogInformation("Asynchronous plugin runtime shutdown completed within budget; closing the host lifecycle.");
+                    }
+                    else
+                    {
+                        logger?.LogWarning("Plugin runtime stop exceeded 2s; continuing shutdown with UI pumping.");
+                    }
+                }
+                catch (Exception exception)
+                {
+                    logger?.LogWarning(exception, "Plugin runtime shutdown failed.");
+                }
+            }
+        }
+        catch (Exception exception)
+        {
+            logger?.LogWarning(exception, "Unexpected host cleanup failure before final lifecycle shutdown.");
+        }
+        finally
+        {
+            // 无论成功、异常还是两秒预算到期都继续收尾；异常不能让窗口留在无插件、已摘页的半停机状态。
+            global::Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                try
+                {
+                    if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+                        desktop.Shutdown();
+                    else
+                        Environment.Exit(0);
+                }
+                catch (Exception exception)
+                {
+                    logger?.LogWarning(exception, "Final lifecycle shutdown failed; exiting the process.");
+                    Environment.Exit(0);
+                }
+            });
+        }
+    }
+
+    /// <summary>仅作 Exit 绕过正常关窗路径时的同步兜底；正常路径已由 BeginFinalRuntimeShutdown 异步停完并清空 runtime。</summary>
     private static void StopRuntime()
     {
         try
@@ -377,9 +886,7 @@ public partial class App : global::ClassIsland.App
                 return;
             }
 
-            // 插件停机是无界异步，而且可能被要求在 UI 线程上完成工作——而此刻 UI 线程
-            // 正卡在这个同步等待里，双方互等就只能等 6 秒兜底 Kill 收场。给一个有限预算，
-            // 超时记日志继续退出，避免"用户正常关窗却卡住"。
+            // 保留紧急兜底的原同步等待；正常关窗不再走这里，避免占住可能需要 UI 消息泵的 Stop/Dispose。
             if (!stopping.StopAsync().Wait(TimeSpan.FromSeconds(2)))
             {
                 logger?.LogWarning("Plugin runtime stop exceeded 2s; continuing shutdown.");

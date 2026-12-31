@@ -10,7 +10,23 @@ public sealed record AvaloniaPageContribution(
     string Tag,
     string Title,
     string IconSymbol,
-    Func<Control> CreateView);
+    Func<Control> CreateView)
+{
+    /// <summary>
+    /// 可选：导航分组。"teaching"（教学工具）、"management"（管理）、"developer"（开发工具）、
+    /// "system"（系统）；留空则归入“插件”分组。旧插件不设置该值时仍能正常挂载。
+    /// </summary>
+    public string? Section { get; init; }
+
+    /// <summary>
+    /// 可选：父页面 Tag。设置后该页不占用一级导航项（由父页内按钮/齿轮打开），
+    /// 路由仍保留，可通过宿主导航调用。
+    /// </summary>
+    public string? ParentTag { get; init; }
+
+    /// <summary>可选：同一分组内的排序权重，越小越靠前。</summary>
+    public int Order { get; init; }
+}
 
 /// <summary>插件向托盘菜单贡献的一条命令。</summary>
 public sealed record AvaloniaTrayCommand(

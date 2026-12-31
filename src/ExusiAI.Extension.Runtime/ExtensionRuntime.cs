@@ -11,6 +11,17 @@ public sealed record ExtensionRuntimeEntry(
     string? FailureCode,
     string? FailureMessage);
 
+public sealed class ExtensionStopBlockedException : InvalidOperationException
+{
+    public ExtensionStopPreparationResult Result { get; }
+
+    public ExtensionStopBlockedException(ExtensionStopPreparationResult result)
+        : base(string.IsNullOrWhiteSpace(result.Message) ? "插件尚未完成安全保存，不能停止或重启。" : result.Message)
+    {
+        Result = result;
+    }
+}
+
 public sealed class ExtensionRuntime : IAsyncDisposable
 {
     private readonly PackageDiscoveryService discovery;
@@ -18,6 +29,8 @@ public sealed class ExtensionRuntime : IAsyncDisposable
     private readonly ExtensionRuntimeOptions options;
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly List<RuntimeSlot> slots = [];
+    private readonly Dictionary<RuntimeSlot, Task<ExtensionStopPreparationResult>> pendingStopPreparations = new();
+    private long stopPreparationSequence;
     private bool disposed;
 
     public ExtensionRuntime(PackageDiscoveryService discovery, ILogger<ExtensionRuntime> logger)
@@ -119,7 +132,12 @@ public sealed class ExtensionRuntime : IAsyncDisposable
             }
             else
             {
-                if (slot.Snapshot.State == PackageState.Disabled) return;
+                if (slot.Snapshot.State == PackageState.Disabled && slot.SuspendedInstance is null) return;
+                var preparation = await PrepareSlotsForStopAsync([slot], ExtensionStopReason.Disable, cancellationToken).ConfigureAwait(false);
+                if (!preparation.IsDurable)
+                {
+                    throw new ExtensionStopBlockedException(preparation);
+                }
                 await StopOneAsync(slot, PackageState.Disabled, cancellationToken).ConfigureAwait(false);
             }
         }
@@ -136,7 +154,14 @@ public sealed class ExtensionRuntime : IAsyncDisposable
             var slot = slots.FirstOrDefault(x => string.Equals(x.Snapshot.Package.Manifest.Id, packageId, StringComparison.OrdinalIgnoreCase))
                 ?? throw new KeyNotFoundException($"Extension '{packageId}' was not discovered.");
             if (slot.Snapshot.State != PackageState.Disabled || slot.SuspendedInstance is not null)
+            {
+                var preparation = await PrepareSlotsForStopAsync([slot], ExtensionStopReason.Uninstall, cancellationToken).ConfigureAwait(false);
+                if (!preparation.IsDurable)
+                {
+                    throw new ExtensionStopBlockedException(preparation);
+                }
                 await StopOneAsync(slot, PackageState.Stopped, cancellationToken).ConfigureAwait(false);
+            }
             slots.Remove(slot);
             EntriesChanged?.Invoke(this, EventArgs.Empty);
             return slot.Snapshot.Package;
@@ -175,6 +200,9 @@ public sealed class ExtensionRuntime : IAsyncDisposable
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            // 任何停机入口都不能绕过保存屏障：先让参与者冻结并确认落盘，再允许 Stop/Dispose 清理。
+            var preparation = await PrepareSlotsForStopAsync(slots.AsEnumerable().Reverse().ToArray(), ExtensionStopReason.Exit, cancellationToken).ConfigureAwait(false);
+            if (!preparation.IsDurable) throw new ExtensionStopBlockedException(preparation);
             for (var index = slots.Count - 1; index >= 0; index--)
             {
                 var slot = slots[index];
@@ -183,6 +211,187 @@ public sealed class ExtensionRuntime : IAsyncDisposable
             }
         }
         finally { gate.Release(); }
+    }
+
+    /// <summary>
+    /// 停机/重启的可撤销准备阶段：逐个调用可选插件屏障，只有所有参与者均已确认持久化或无改动才返回成功。
+    /// 任一失败或超时会取消已冻结的参与者；返回后调用方仍可恢复编辑，但不得摘页或提交候选。
+    /// </summary>
+    public async Task<ExtensionStopPreparationResult> PrepareForStopAsync(ExtensionStopReason reason, CancellationToken cancellationToken = default)
+    {
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await PrepareSlotsForStopAsync(slots.AsEnumerable().Reverse().ToArray(), reason, cancellationToken).ConfigureAwait(false);
+        }
+        finally { gate.Release(); }
+    }
+
+    private async Task CancelPreparedRoundAsync(long generation,
+        IReadOnlyList<(IExtensionStopPreparation Participant, RuntimeSlot Slot)> participants)
+    {
+        await gate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        try
+        {
+            // 旧句柄遇到更新的准备代次必须完全无操作；即使代次相同也只取消本轮实际登记且仍为原实例的参与者。
+            if (generation != stopPreparationSequence) return;
+            foreach (var item in participants.Reverse())
+            {
+                if (Participant(item.Slot) is { } current && ReferenceEquals(current, item.Participant))
+                    TryCancelStopPreparation(current, item.Slot);
+            }
+        }
+        finally { gate.Release(); }
+    }
+
+    private sealed class StopPreparationLease : IExtensionStopPreparationLease
+    {
+        private readonly ExtensionRuntime owner;
+        private readonly long generation;
+        private readonly (IExtensionStopPreparation Participant, RuntimeSlot Slot)[] participants;
+        private int consumed;
+
+        internal StopPreparationLease(ExtensionRuntime owner, long generation,
+            IReadOnlyList<(IExtensionStopPreparation Participant, RuntimeSlot Slot)> participants)
+        {
+            this.owner = owner;
+            this.generation = generation;
+            this.participants = participants.ToArray();
+        }
+
+        public async Task CancelAsync()
+        {
+            if (Interlocked.Exchange(ref consumed, 1) != 0) return;
+            await owner.CancelPreparedRoundAsync(generation, participants).ConfigureAwait(false);
+        }
+    }
+
+    private static void ReleasePreparationCancellationWhenCompleted(Task preparation, CancellationTokenSource participantCancellation)
+    {
+        // 成功/故障/取消都释放；父令牌已取消后，插件迟到使用链接令牌仍有有效WaitHandle，直到它自己的Task结束。
+        _ = preparation.ContinueWith(static (_, state) => ((CancellationTokenSource)state!).Dispose(), participantCancellation,
+            CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    private static IExtensionStopPreparation? Participant(RuntimeSlot slot) =>
+        slot.Snapshot.Instance as IExtensionStopPreparation
+        ?? slot.SuspendedInstance as IExtensionStopPreparation;
+
+    private void TryCancelStopPreparation(IExtensionStopPreparation participant, RuntimeSlot slot)
+    {
+        try { participant.CancelStopPreparation(); }
+        catch (Exception exception)
+        {
+            logger.LogWarning("Extension {PackageId} failed to cancel stop preparation ({ExceptionType}).",
+                slot.Snapshot.Package.Manifest.Id, exception.GetType().Name);
+        }
+    }
+
+    private async Task<ExtensionStopPreparationResult> PrepareSlotsForStopAsync(IReadOnlyList<RuntimeSlot> targets,
+        ExtensionStopReason reason, CancellationToken cancellationToken)
+    {
+        // 每次准备拥有独立编号；仍挂起的旧准备先等待其真正收尾，不能与下一轮写盘并发。
+        var generation = ++stopPreparationSequence;
+        var prepared = new List<(IExtensionStopPreparation Participant, RuntimeSlot Slot)>();
+        var anyChanged = false;
+        foreach (var slot in targets)
+        {
+            if (Participant(slot) is not { } participant) continue;
+
+            if (pendingStopPreparations.TryGetValue(slot, out var previous) && previous is { IsCompleted: false })
+            {
+                try
+                {
+                    // 上一轮可能已超时/被取消并作废；这里只等它退出，绝不采信它迟到的冻结结果。
+                    await previous.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    foreach (var item in prepared.AsEnumerable().Reverse()) TryCancelStopPreparation(item.Participant, item.Slot);
+                    return ExtensionStopPreparationResult.TimedOut("等待上一轮插件准备收尾超过预算或已取消，应用保持运行，可重试。");
+                }
+                catch (Exception exception)
+                {
+                    logger.LogWarning("Extension {PackageId} previous stop preparation ended with {ExceptionType}; continuing with a new preparation.",
+                        slot.Snapshot.Package.Manifest.Id, exception.GetType().Name);
+                }
+                if (generation != stopPreparationSequence || cancellationToken.IsCancellationRequested)
+                {
+                    foreach (var item in prepared.AsEnumerable().Reverse()) TryCancelStopPreparation(item.Participant, item.Slot);
+                    return ExtensionStopPreparationResult.TimedOut("插件准备代次已变化或已取消，应用保持运行，可重试。");
+                }
+            }
+
+            Task<ExtensionStopPreparationResult>? pending = null;
+            ExtensionStopPreparationResult result;
+            try
+            {
+                // r70：宿主预算可能在插件Task仍运行时返回并释放自己的CTS；给本轮参与者独立链接令牌，寿命绑定真实Task。
+                var participantCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                Task<ExtensionStopPreparationResult> preparedTask;
+                try
+                {
+                    preparedTask = participant.PrepareForStopAsync(reason, participantCancellation.Token);
+                }
+                catch
+                {
+                    participantCancellation.Dispose();
+                    throw;
+                }
+                pending = preparedTask;
+                if (preparedTask is null)
+                {
+                    participantCancellation.Dispose();
+                    throw new InvalidOperationException("插件未返回可等待的停止准备任务。");
+                }
+                ReleasePreparationCancellationWhenCompleted(preparedTask, participantCancellation);
+                pendingStopPreparations[slot] = preparedTask;
+                result = await preparedTask.WaitAsync(cancellationToken).ConfigureAwait(false)
+                    ?? ExtensionStopPreparationResult.Failed("插件未返回保存结果。");
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                if (pending is { IsCompleted: false })
+                {
+                    _ = pending.ContinueWith(t => _ = t.Exception, CancellationToken.None,
+                        TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                        TaskScheduler.Default);
+                }
+                // 取消只作用于本轮已登记参与者；参与者按自己的准备编号拒绝迟到结果，运行时保留 pending 供下一轮等待。
+                TryCancelStopPreparation(participant, slot);
+                foreach (var item in prepared.AsEnumerable().Reverse()) TryCancelStopPreparation(item.Participant, item.Slot);
+                return ExtensionStopPreparationResult.TimedOut("插件保存超过准备预算或已取消，应用保持运行，可重试。");
+            }
+            catch (Exception exception)
+            {
+                logger.LogWarning("Extension {PackageId} stop preparation failed ({ExceptionType}).",
+                    slot.Snapshot.Package.Manifest.Id, exception.GetType().Name);
+                result = ExtensionStopPreparationResult.Failed("插件保存异常，应用保持运行，可重试。");
+            }
+
+            if (generation != stopPreparationSequence)
+            {
+                // 理论上 gate 串行下不会发生；若未来允许并发布景，旧代次结果一律作废且不得解除新冻结。
+                return ExtensionStopPreparationResult.Failed("插件准备代次已变化，本次结果作废。");
+            }
+
+            if (!result.IsDurable)
+            {
+                // 失败/超时但底层写入任务可能仍未返回：先作废本次代次，随后它完成后不得覆盖新状态。
+                TryCancelStopPreparation(participant, slot);
+                foreach (var item in prepared.AsEnumerable().Reverse()) TryCancelStopPreparation(item.Participant, item.Slot);
+                return result.Status is ExtensionStopPreparationStatus.TimedOut ? result :
+                    new ExtensionStopPreparationResult(result.Status,
+                        string.IsNullOrWhiteSpace(result.Message) ? "插件尚未完成安全保存，应用保持运行。" : result.Message,
+                        result.Retryable);
+            }
+            if (pending is { IsCompleted: true }) pendingStopPreparations.Remove(slot);
+            if (!string.IsNullOrWhiteSpace(result.Message)) logger.LogWarning("Extension {PackageId} stop preparation: {Message}", slot.Snapshot.Package.Manifest.Id, result.Message);
+            prepared.Add((participant, slot));
+            anyChanged |= result.Status == ExtensionStopPreparationStatus.Persisted;
+        }
+        var lease = prepared.Count == 0 ? null : new StopPreparationLease(this, generation, prepared);
+        return (anyChanged ? ExtensionStopPreparationResult.Persisted : ExtensionStopPreparationResult.NoChanges) with { Lease = lease };
     }
 
     public async ValueTask DisposeAsync()

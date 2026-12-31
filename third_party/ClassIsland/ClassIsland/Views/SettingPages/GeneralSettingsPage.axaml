@@ -1,4 +1,4 @@
-﻿<controls:SettingsPageBase x:Class="ClassIsland.Views.SettingPages.GeneralSettingsPage"
+<controls:SettingsPageBase x:Class="ClassIsland.Views.SettingPages.GeneralSettingsPage"
       xmlns="https://github.com/avaloniaui"
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
       xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" 
@@ -50,7 +50,7 @@
                 </ItemsControl.ItemTemplate>
             </ItemsControl>
 
-            <controls1:IconText Glyph="&#xE84F;" Text="行为" Margin="0 0 0 4" />
+            <controls1:IconText Glyph="&#xE768;" Text="启动" Margin="0 0 0 4" />
             <!-- 开机自启 -->
             <controls3:SettingsExpander IconSource="{ci:FluentIconSource &#xE342;}" 
                                         Header="随 ExusiAI 启动"
@@ -74,7 +74,62 @@
                     <ToggleSwitch IsChecked="{Binding IsUrlSchemeRegistered, Source={x:Static abstraction:PlatformServices.DesktopService}, Mode=TwoWay}"/>
                 </controls3:SettingsExpander.Footer>
             </controls3:SettingsExpander>
-            <!--  学期开始时间  -->
+            <controls3:SettingsExpander Header="显示启动加载界面"
+                                        IconSource="{ci:FluentIconSource &#xEea1;}"
+                                        Description="启动时显示加载界面。注意：在不启用【禁用动画等待】的情况下，此功能会拖慢启动速度。">
+                <controls3:SettingsExpander.Footer>
+                    <ToggleSwitch IsChecked="{Binding ViewModel.SettingsService.Settings.IsSplashEnabled}"/>
+                </controls3:SettingsExpander.Footer>
+                <controls3:SettingsExpanderItem Content="启动图标"
+                                                IsVisible="{Binding !ViewModel.ManagementService.Policy.DisableSplashCustomize, Mode=OneWay}">
+                    <controls3:SettingsExpanderItem.Footer>
+                        <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal"
+                                    HorizontalAlignment="Right" VerticalAlignment="Center">
+                            <TextBox MinWidth="150" MaxWidth="250"
+                                     Text="{Binding ViewModel.SettingsService.Settings.SplashCustomLogoSource}"
+                                     VerticalAlignment="Center" Margin="0 0 2 0"
+                                     Watermark="（默认图标）"/>
+                            <controls2:FileBrowserButton
+                                Theme="{StaticResource TransparentButton}"
+                                Content="{ci:FluentIcon &#xE88D;}"
+                                CurrentPath="{Binding ViewModel.SettingsService.Settings.SplashCustomLogoSource, Mode=TwoWay}"
+                                VerticalAlignment="Center"
+                                FileTypes="{x:Static local:GeneralSettingsPage.ImageFileTypes}"/>
+                        </StackPanel>
+                    </controls3:SettingsExpanderItem.Footer>
+                </controls3:SettingsExpanderItem>
+                <controls3:SettingsExpanderItem Content="启动文字"
+                                                IsVisible="{Binding !ViewModel.ManagementService.Policy.DisableSplashCustomize, Mode=OneWay}">
+                    <controls3:SettingsExpanderItem.Footer>
+                        <TextBox MinWidth="200" MaxWidth="300"
+                                 Watermark="正在启动…"
+                                 Text="{Binding ViewModel.SettingsService.Settings.SplashCustomText}"
+                                 VerticalAlignment="Center" />
+                    </controls3:SettingsExpanderItem.Footer>
+                </controls3:SettingsExpanderItem>
+                <controls3:SettingsExpanderItem Content="显示详细状态信息"
+                                                IsVisible="{Binding !ViewModel.ManagementService.Policy.DisableSplashCustomize, Mode=OneWay}"
+                                                Description="注意：在不启用【禁用动画等待】的情况下，此选项会拖慢启动速度。">
+                    <controls3:SettingsExpanderItem.Footer>
+                        <ToggleSwitch IsChecked="{Binding ViewModel.SettingsService.Settings.ShowDetailedStatusOnSplash}"/>
+                    </controls3:SettingsExpanderItem.Footer>
+                </controls3:SettingsExpanderItem>
+                <controls3:SettingsExpanderItem IsVisible="{Binding ViewModel.ManagementService.Policy.DisableSplashCustomize, Mode=OneWay}"
+                                                Content="自定义启动界面功能已被您所在的组织禁用。"/>
+                <controls3:SettingsExpanderItem ActionIconSource="{ci:FluentIconSource &#xE44E;}"
+                                            IsClickEnabled="True"
+                                            Content="预览启动界面"
+                                            IsEnabled="{Binding !ViewModel.IsSplashPreviewing}"
+                                            Click="SettingsExpanderItemPreviewSplash_OnClick">
+                    <controls3:SettingsExpanderItem.Footer>
+                        <controls3:ProgressRing IsVisible="{Binding ViewModel.IsSplashPreviewing}"
+                                                Width="24" Height="24"/>
+                    </controls3:SettingsExpanderItem.Footer>
+                </controls3:SettingsExpanderItem>
+            </controls3:SettingsExpander>
+
+            <Separator Margin="0 12 0 4" />
+            <controls1:IconText Glyph="&#xE84F;" Text="行为" Margin="0 0 0 4" />
             <controls3:SettingsExpander IconSource="{ci:FluentIconSource &#xE304;}"
                                         Header="学期开始时间"
                                         Description="设置学期首日，该日期将作为多周轮换课表的计算起点和每周的第一天。">
@@ -82,7 +137,7 @@
                     <StackPanel Orientation="Horizontal"
                                 Spacing="4">
                         <CalendarDatePicker SelectedDate="{Binding ViewModel.SettingsService.Settings.SingleWeekStartTime}"
-                                            Width="120"/>
+                                            MinWidth="170"/>
                         <Button Theme="{StaticResource TransparentButton}"
                                 Classes="accent"
                                 Content="{ci:FluentIcon &#xE324;}"
@@ -115,7 +170,6 @@
                     </controls3:SettingsExpanderItem.Footer>
                 </controls3:SettingsExpanderItem>
             </controls3:SettingsExpander>
-            
             <!-- 点击托盘图标行为 -->
             <!-- 平台行为差异：在macOS平台上此选项不显示（无效），在Linux平台上一些DE会正确响应左键（如Deepin），也有其他的DE将左键响应为右键点击（如Ubuntu）-->
             <controls3:SettingsExpander IconSource="{ci:FluentIconSource &#xE5C1;}" 
@@ -159,7 +213,9 @@
                     </Grid>
                 </controls3:SettingsExpander.Footer>
             </controls3:SettingsExpander>
-            <!-- 教学安全模式 -->
+
+            <Separator Margin="0 12 0 4" />
+            <controls1:IconText Glyph="&#xE72E;" Text="安全" Margin="0 0 0 4" />
             <controls3:SettingsExpander IconSource="{ci:FluentIconSource &#xE809;}" 
                                         Header="教学安全模式"
                                         Description="启用后，如果 ClassIsland 发生意外崩溃，将自动按照右侧选择的方法处理崩溃，以确保教学不受到影响。如果发生的是不可忽略的异常，应用将自动退出。您可以在日志记录中查看崩溃详情。">
@@ -186,60 +242,6 @@
                                       IsChecked="{Binding ViewModel.SettingsService.Settings.IsCriticalSafeMode}" />
                     </StackPanel>
                 </controls3:SettingsExpander.Footer>
-            </controls3:SettingsExpander>
-            
-            <controls3:SettingsExpander Header="显示启动加载界面"
-                                        IconSource="{ci:FluentIconSource &#xEea1;}"
-                                        Description="启动时显示加载界面。注意：在不启用【禁用动画等待】的情况下，此功能会拖慢启动速度。">
-                <controls3:SettingsExpander.Footer>
-                    <ToggleSwitch IsChecked="{Binding ViewModel.SettingsService.Settings.IsSplashEnabled}"/>
-                </controls3:SettingsExpander.Footer>
-                <controls3:SettingsExpanderItem Content="启动图标"
-                                                IsVisible="{Binding !ViewModel.ManagementService.Policy.DisableSplashCustomize, Mode=OneWay}">
-                    <controls3:SettingsExpanderItem.Footer>
-                        <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal"
-                                    HorizontalAlignment="Right" VerticalAlignment="Center">
-                            <TextBox MinWidth="150" MaxWidth="250"
-                                     Text="{Binding ViewModel.SettingsService.Settings.SplashCustomLogoSource}"
-                                     VerticalAlignment="Center" Margin="0 0 2 0" 
-                                     Watermark="（默认图标）"/>
-                            <controls2:FileBrowserButton
-                                Theme="{StaticResource TransparentButton}"
-                                Content="{ci:FluentIcon &#xE88D;}"
-                                CurrentPath="{Binding ViewModel.SettingsService.Settings.SplashCustomLogoSource, Mode=TwoWay}"
-                                VerticalAlignment="Center"
-                                FileTypes="{x:Static local:GeneralSettingsPage.ImageFileTypes}"/>
-                        </StackPanel>
-                    </controls3:SettingsExpanderItem.Footer>
-                </controls3:SettingsExpanderItem>
-                <controls3:SettingsExpanderItem Content="启动文字"
-                                                IsVisible="{Binding !ViewModel.ManagementService.Policy.DisableSplashCustomize, Mode=OneWay}">
-                    <controls3:SettingsExpanderItem.Footer>
-                        <TextBox MinWidth="200" MaxWidth="300"
-                                 Watermark="正在启动…"
-                                 Text="{Binding ViewModel.SettingsService.Settings.SplashCustomText}"
-                                 VerticalAlignment="Center" />
-                    </controls3:SettingsExpanderItem.Footer>
-                </controls3:SettingsExpanderItem>
-                <controls3:SettingsExpanderItem Content="显示详细状态信息"
-                                                IsVisible="{Binding !ViewModel.ManagementService.Policy.DisableSplashCustomize, Mode=OneWay}"
-                                                Description="注意：在不启用【禁用动画等待】的情况下，此选项会拖慢启动速度。">
-                    <controls3:SettingsExpanderItem.Footer>
-                        <ToggleSwitch IsChecked="{Binding ViewModel.SettingsService.Settings.ShowDetailedStatusOnSplash}"/>
-                    </controls3:SettingsExpanderItem.Footer>
-                </controls3:SettingsExpanderItem>
-                <controls3:SettingsExpanderItem IsVisible="{Binding ViewModel.ManagementService.Policy.DisableSplashCustomize, Mode=OneWay}"
-                                                Content="自定义启动界面功能已被您所在的组织禁用。"/>
-                <controls3:SettingsExpanderItem ActionIconSource="{ci:FluentIconSource &#xE44E;}"
-                                            IsClickEnabled="True"
-                                            Content="预览启动界面"
-                                            IsEnabled="{Binding !ViewModel.IsSplashPreviewing}"
-                                            Click="SettingsExpanderItemPreviewSplash_OnClick">
-                    <controls3:SettingsExpanderItem.Footer>
-                        <controls3:ProgressRing IsVisible="{Binding ViewModel.IsSplashPreviewing}"
-                                                Width="24" Height="24"/>
-                    </controls3:SettingsExpanderItem.Footer>
-                </controls3:SettingsExpanderItem>
             </controls3:SettingsExpander>
             
             <Separator Margin="0 12 0 4" />

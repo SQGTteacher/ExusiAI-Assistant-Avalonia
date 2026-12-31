@@ -308,9 +308,8 @@
         
         <Border Grid.Row="0" Grid.RowSpan="4"
                 IsVisible="{Binding ViewModel.SettingsService.Settings.IsThemeWarningVisible}">
-            <ScrollViewer>
-                <StackPanel VerticalAlignment="Center"
-                            HorizontalAlignment="Center">
+            <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+                <StackPanel MaxWidth="560" Margin="24" HorizontalAlignment="Center">
                     <Grid HorizontalAlignment="Center" ColumnDefinitions="75,Auto,75">
                         <Image Grid.Column="0" Source="/Assets/AppLogo.png" />
                         <ci:FluentIcon Grid.Column="1"
@@ -327,35 +326,33 @@
                                        Width="75" />
                     </Grid>
                     <TextBlock Text="主题"
-                               HorizontalAlignment="Center"
-                               TextAlignment="Center"
+                               HorizontalAlignment="Left"
+                               TextAlignment="Left"
                                Margin="0 8 0 0"
                                Theme="{StaticResource SubtitleTextBlockStyle}" />
                     <TextBlock Margin="0 6 0 0"
-                               TextAlignment="Center"
-                               HorizontalAlignment="Center"
-                               TextWrapping="Wrap"
-                               Width="320">
+                               TextAlignment="Left"
+                               HorizontalAlignment="Stretch"
+                               TextWrapping="Wrap">
                         <Run Text="欢迎使用主题！主题可以修改甚至完全重塑 ClassIsland 主界面的外观。您可以使用主题功能打造出独一无二的 ClassIsland 界面。" />
 
                     </TextBlock>
-                    <Border Width="320"
-                            Background="{DynamicResource SystemFillColorCautionBackgroundBrush}"
+                    <Border Background="{DynamicResource SystemFillColorCautionBackgroundBrush}"
                             Margin="0 8 0 0"
                             CornerRadius="4"
                             Padding="8">
                         <StackPanel>
                             <ci:FluentIcon Glyph="&#xF430;"
                                              Margin="0 0 0 4"
-                                             HorizontalAlignment="Center"/>
-                            <TextBlock TextAlignment="Center"
-                                       HorizontalAlignment="Center"
+                                             HorizontalAlignment="Left"/>
+                            <TextBlock TextAlignment="Left"
+                                       HorizontalAlignment="Stretch"
                                        TextWrapping="Wrap"
                                        Text="需要注意，主题以 XAML 样式的形式加载，可能存在与部分 ClassIsland 版本不兼容，甚至使应用完全无法使用的情况。并且主题在加载过程中会转译为可执行代码，可以以 ClassIsland 的身份和权限执行任意代码。请不要安装来路不明的主题，开发者也无法保证市场所提供的主题都是绝对安全的。ClassIsland 开发团队对使用主题造成的一切后果概不负责。" />
                         </StackPanel>
                     </Border>
 
-                    <Button HorizontalAlignment="Center"
+                    <Button HorizontalAlignment="Left"
                             Margin="0 16 0 0"
                             Classes="accent"
                             Click="ButtonAgreeAgreement_OnClick">

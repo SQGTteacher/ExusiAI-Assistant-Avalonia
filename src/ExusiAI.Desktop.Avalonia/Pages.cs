@@ -29,10 +29,11 @@ internal sealed class HomePage : UserControl, IPageActivated, IPageDeactivated
 {
     private readonly Action<string> navigate;
     private readonly IReadOnlyList<string> packages;
-    private readonly global::Avalonia.Controls.Primitives.UniformGrid metricRow = new() { Columns = 3 };
     private readonly global::Avalonia.Controls.Primitives.UniformGrid toolGrid = new() { Columns = 2 };
     private readonly StackPanel runtimeList = new() { Spacing = 4 };
     private readonly StackPanel logList = new() { Spacing = 2 };
+    private readonly TextBlock metricSummary = Ui.Label(string.Empty, "body");
+    private readonly TextBlock metricsDetail = Ui.Label(string.Empty, "secondary");
     private EventHandler? entriesChanged;
     private CancellationTokenSource? lifetime;
     /// <summary>页面是否处于前台。隐藏时停止刷新，避免常驻页面持续消耗 UI 线程。</summary>
@@ -57,7 +58,7 @@ internal sealed class HomePage : UserControl, IPageActivated, IPageDeactivated
             },
         });
 
-        var openWorkspace = new Button { Content = "打开插件工作台", VerticalAlignment = VerticalAlignment.Center }.WithClass("accent");
+        var openWorkspace = new Button { Content = "插件管理", VerticalAlignment = VerticalAlignment.Center }.WithClass("accent");
         openWorkspace.Click += (_, _) => this.navigate("workspace");
         Grid.SetColumn(openWorkspace, 1);
         header.Children.Add(openWorkspace);
@@ -67,6 +68,13 @@ internal sealed class HomePage : UserControl, IPageActivated, IPageDeactivated
 
         var logs = new Button { Content = "运行日志" };
         logs.Click += (_, _) => this.navigate("logs");
+
+        metricsDetail.IsVisible = false;
+        var summaryPanel = new StackPanel
+        {
+            Spacing = 4,
+            Children = { metricSummary, metricsDetail },
+        };
 
         Content = new ScrollViewer
         {
@@ -78,12 +86,12 @@ internal sealed class HomePage : UserControl, IPageActivated, IPageDeactivated
                 Children =
                 {
                     header,
-                    metricRow,
+                    Ui.Card(summaryPanel),
                     Section("常用教学工具"),
                     toolGrid,
                     Section("插件运行状态", manage),
                     Ui.Card(runtimeList),
-                    Section("最近活动", logs),
+                    Section("最近日志", logs),
                     Ui.Card(logList),
                 },
             },
@@ -186,24 +194,20 @@ internal sealed class HomePage : UserControl, IPageActivated, IPageDeactivated
         var entries = App.Runtime?.Entries ?? System.Collections.Immutable.ImmutableArray<ExtensionRuntimeEntry>.Empty;
         var enabled = packages.Count(PluginState.IsEnabled);
         var running = entries.Count(entry => entry.State == PackageState.Running);
+        var failed = entries.Where(entry => entry.State == PackageState.Failed).ToArray();
         var classIsland = entries.FirstOrDefault(entry => string.Equals(
             entry.Package.Manifest.Id, "exusiai.classisland", StringComparison.OrdinalIgnoreCase));
 
-        metricRow.Children.Clear();
-        metricRow.Children.Add(MetricCard("插件状态", enabled + " / " + packages.Count, "已启用 / 已安装", "ExusiAccentBrush"));
-        metricRow.Children.Add(MetricCard("运行中", running + " / " + packages.Count, "插件服务正在运行", "ExusiSuccessBrush"));
-        metricRow.Children.Add(classIsland is null
-            ? MetricCard("ClassIsland", "未安装", "找不到 exusiai.classisland 插件包", "ExusiWarningBrush")
-            : MetricCard("ClassIsland", DescribeState(classIsland.State),
-                classIsland.FailureMessage ?? "课表 · 组件 · 自动化", BrushForState(classIsland.State)));
+        metricSummary.Text = "已启用 " + enabled + " / " + packages.Count + " · 运行中 " + running + " / " + packages.Count;
+        metricsDetail.IsVisible = failed.Length > 0;
+        metricsDetail.Text = failed.Length == 0
+            ? string.Empty
+            : "异常 " + failed.Length + " 个：" + string.Join("、", failed.Select(FriendlyName)) + "。请在「插件管理」查看原因。";
 
         toolGrid.Children.Clear();
-        var classIslandTile = Tile("课程与信息岛", classIsland is null ? "未安装" : DescribeState(classIsland.State), () => this.navigate("classisland-settings"));
-        toolGrid.Children.Add(classIslandTile);
-
         foreach (var (tag, title) in PluginPageEntries())
         {
-            if (toolGrid.Children.Count >= 4)
+            if (toolGrid.Children.Count >= 3)
             {
                 break;
             }
@@ -213,7 +217,13 @@ internal sealed class HomePage : UserControl, IPageActivated, IPageDeactivated
 
         if (toolGrid.Children.Count < 4)
         {
-            toolGrid.Children.Add(Tile("更多工具", "在插件工作台导入或启用插件", () => this.navigate("workspace")));
+            var hint = classIsland is null ? "未安装" : DescribeState(classIsland.State);
+            toolGrid.Children.Add(Tile("课程与信息岛", hint, () => this.navigate("classisland-settings")));
+        }
+
+        if (toolGrid.Children.Count < 4)
+        {
+            toolGrid.Children.Add(Tile("更多工具", "在插件管理导入或启用插件", () => this.navigate("workspace")));
         }
 
         runtimeList.Children.Clear();
@@ -245,6 +255,12 @@ internal sealed class HomePage : UserControl, IPageActivated, IPageDeactivated
             {
                 foreach (var page in extension.GetPages())
                 {
+                    // 由父页内按钮打开的隐藏子页（如作业设置）不是首页的快捷工具。
+                    if (!string.IsNullOrWhiteSpace(page.ParentTag))
+                    {
+                        continue;
+                    }
+
                     result.Add((page.Tag, page.Title));
                 }
             }
@@ -257,25 +273,7 @@ internal sealed class HomePage : UserControl, IPageActivated, IPageDeactivated
         return result;
     }
 
-    private static Border MetricCard(string title, string value, string hint, string brushKey)
-    {
-        var panel = new StackPanel
-        {
-            Spacing = 4,
-            Children =
-            {
-                Ui.Label(title, "secondary"),
-                new TextBlock { Text = value }.WithClass("metric").Themed(TextBlock.ForegroundProperty, brushKey),
-                Ui.Label(hint, "secondary"),
-            },
-        };
-
-        var card = Ui.Card(panel);
-        card.Margin = new Thickness(0, 0, 12, 0);
-        return card;
-    }
-
-    private static Border Tile(string title, string hint, Action action)
+    private static Button Tile(string title, string hint, Action action)
     {
         var panel = new StackPanel
         {
@@ -287,38 +285,43 @@ internal sealed class HomePage : UserControl, IPageActivated, IPageDeactivated
             },
         };
 
-        var tile = new Border
+        // 用 Button 而不是带 PointerPressed 的 Border：键盘 Tab/Enter/Space 与读屏都能操作，
+        // 悬停/聚焦视觉交给 Fluent 的 Button 模板（旧 Border 永远拿不到键盘焦点）。
+        var tile = new Button
         {
-            Child = panel,
+            Content = panel,
             MinHeight = 76,
             Padding = new Thickness(16),
             CornerRadius = new CornerRadius(10),
             BorderThickness = new Thickness(1),
-            Margin = new Thickness(0, 0, 12, 12),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Top,
-            Cursor = new global::Avalonia.Input.Cursor(global::Avalonia.Input.StandardCursorType.Hand),
-        }.Themed(Border.BackgroundProperty, "ExusiSurfaceBrush")
-         .Themed(Border.BorderBrushProperty, "ExusiDividerBrush");
-        tile.PointerPressed += (_, _) => action();
+            Margin = new Thickness(0, 0, 12, 12),
+        }.Themed(global::Avalonia.Controls.Primitives.TemplatedControl.BackgroundProperty, "ExusiSurfaceBrush")
+         .Themed(global::Avalonia.Controls.Primitives.TemplatedControl.BorderBrushProperty, "ExusiDividerBrush");
+        tile.Click += (_, _) => action();
         global::Avalonia.Automation.AutomationProperties.SetName(tile, title);
         return tile;
     }
 
+    private static string FriendlyName(ExtensionRuntimeEntry entry) =>
+        string.IsNullOrWhiteSpace(entry.Package.Manifest.DisplayName)
+            ? entry.Package.Manifest.Id
+            : entry.Package.Manifest.DisplayName;
+
     private static Control RuntimeRow(ExtensionRuntimeEntry entry)
     {
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(0, 4) };
-        grid.Children.Add(new StackPanel
+        var lines = new StackPanel { Spacing = 2 };
+        lines.Children.Add(new TextBlock { Text = FriendlyName(entry) }.WithClass("body"));
+        lines.Children.Add(Ui.Label(entry.Package.Manifest.Id + " · " + DescribeState(entry.State), "secondary"));
+        if (!string.IsNullOrWhiteSpace(entry.FailureMessage))
         {
-            Spacing = 2,
-            Children =
-            {
-                new TextBlock { Text = entry.Package.Manifest.Id }.WithClass("body"),
-                string.IsNullOrWhiteSpace(entry.FailureMessage)
-                    ? Ui.Label(DescribeState(entry.State), "secondary")
-                    : Ui.Label(entry.FailureMessage!, "secondary"),
-            },
-        });
+            lines.Children.Add(Ui.Label(entry.FailureMessage!, "secondary"));
+        }
 
+        grid.Children.Add(lines);
         var pill = Ui.Pill(DescribeState(entry.State), BrushForState(entry.State));
         Grid.SetColumn(pill, 1);
         grid.Children.Add(pill);
@@ -329,7 +332,7 @@ internal sealed class HomePage : UserControl, IPageActivated, IPageDeactivated
     {
         try
         {
-            var files = await Task.Run(LogFileIndex.Snapshot, token).ConfigureAwait(false);
+            var scan = await Task.Run(LogFileIndex.Snapshot, token).ConfigureAwait(false);
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
                 if (token.IsCancellationRequested)
@@ -338,13 +341,15 @@ internal sealed class HomePage : UserControl, IPageActivated, IPageDeactivated
                 }
 
                 logList.Children.Clear();
-                if (files.Count == 0)
+                if (scan.Files.Count == 0)
                 {
-                    logList.Children.Add(Ui.Label("暂无日志。", "secondary"));
+                    logList.Children.Add(Ui.Label(
+                        scan.Errors.Count == 0 ? "暂无日志。" : "读取日志目录失败：" + string.Join("；", scan.Errors),
+                        "secondary"));
                     return;
                 }
 
-                foreach (var file in files.Take(4))
+                foreach (var file in scan.Files.Take(4))
                 {
                     var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(0, 4) };
                     row.Children.Add(new TextBlock
@@ -356,6 +361,11 @@ internal sealed class HomePage : UserControl, IPageActivated, IPageDeactivated
                     Grid.SetColumn(time, 1);
                     row.Children.Add(time);
                     logList.Children.Add(row);
+                }
+
+                if (scan.Errors.Count > 0)
+                {
+                    logList.Children.Add(Ui.Label("有日志目录无法读取，列表可能不完整。", "secondary"));
                 }
             });
         }
@@ -393,14 +403,18 @@ internal sealed record PluginPackage(string Id, string Name, string Version, str
 
 internal sealed record LogFileEntry(string Path, DateTime WrittenAt, long Size);
 
+/// <summary>日志索引结果：目录读不到不再等同于“没有日志”。</summary>
+internal sealed record LogFileScanResult(IReadOnlyList<LogFileEntry> Files, IReadOnlyList<string> Errors);
+
 /// <summary>日志目录索引：一次枚举拿到元数据，避免逐文件 stat。</summary>
 internal static class LogFileIndex
 {
-    public static IReadOnlyList<LogFileEntry> Snapshot()
+    public static LogFileScanResult Snapshot()
     {
         var paths = new AppPaths();
-        var directories = new[] { paths.LogsDirectory, Path.Combine(Path.GetTempPath(), "ExusiAI", "logs") };
+        var directories = new[] { paths.LogsDirectory, DataRootFallback.GetLogsDirectory(paths) };
         var result = new List<LogFileEntry>();
+        var errors = new List<string>();
         foreach (var directory in directories)
         {
             try
@@ -415,14 +429,15 @@ internal static class LogFileIndex
                     result.Add(new LogFileEntry(info.FullName, info.LastWriteTime, info.Length));
                 }
             }
-            catch (Exception)
+            catch (Exception exception)
             {
-                // 目录不可读时跳过：首页只是索引，不值得因此报错。
+                // 过去这里静默跳过，权限失败会被误显示成“还没有日志”。
+                errors.Add(directory + "（" + exception.Message + "）");
             }
         }
 
         result.Sort((left, right) => right.WrittenAt.CompareTo(left.WrittenAt));
-        return result;
+        return new LogFileScanResult(result, errors);
     }
 }
 
@@ -473,6 +488,7 @@ internal sealed class WorkspacePage : UserControl, IPageActivated, IPageDeactiva
     private readonly TextBlock statusText = new TextBlock();
     private readonly Border statusBar;
     private readonly Button importButton;
+    private readonly Button clearFilter = new() { Content = "清除搜索与筛选", HorizontalAlignment = HorizontalAlignment.Center };
     private readonly TextBlock emptyState = new TextBlock
     {
         Margin = new Thickness(0, 24),
@@ -497,6 +513,7 @@ internal sealed class WorkspacePage : UserControl, IPageActivated, IPageDeactiva
         filter.Items.Add("全部");
         filter.Items.Add("已启用");
         filter.Items.Add("已禁用");
+        filter.Items.Add("运行中");
         filter.Items.Add("异常");
         // SelectedIndex 必须在条目存在之后再设，否则初始化器里设的值会被清空。
         filter.SelectedIndex = 0;
@@ -507,16 +524,19 @@ internal sealed class WorkspacePage : UserControl, IPageActivated, IPageDeactiva
         var openFolder = new Button { Content = "打开插件目录" };
         openFolder.Click += async (_, _) => await ShellHelper.OpenWithFallbackAsync(openFolder, RootDirectory, statusText);
 
-        var toolbar = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto,Auto"), ColumnSpacing = 8 };
+        // 旧 Grid 在 760 DIP 最小窗口（页内容约 456 DIP）下固定宽度合计 >600，会直接裁掉右侧按钮。
+        var toolbar = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 8 };
         toolbar.Children.Add(search);
-        Grid.SetColumn(filter, 1);
         toolbar.Children.Add(filter);
-        Grid.SetColumn(summary, 2);
-        toolbar.Children.Add(summary);
-        Grid.SetColumn(openFolder, 3);
+        toolbar.Children.Add(new Border { Height = 34, Child = summary });
         toolbar.Children.Add(openFolder);
-        Grid.SetColumn(importButton, 4);
         toolbar.Children.Add(importButton);
+
+        clearFilter.Click += (_, _) =>
+        {
+            search.Text = string.Empty;
+            filter.SelectedIndex = 0;
+        };
 
         statusText.WithClass("secondary");
         statusBar = new Border
@@ -547,8 +567,8 @@ internal sealed class WorkspacePage : UserControl, IPageActivated, IPageDeactiva
             Spacing = 2,
             Children =
             {
-                Ui.Label("插件工作台", "pageTitle"),
-                Ui.Label("启用即启动插件服务，禁用即停止；单个插件异常不会影响宿主。", "secondary"),
+                Ui.Label("插件管理", "pageTitle"),
+                Ui.Label("开关记录启用偏好，运行状态以实际为准；禁用即停止插件服务。多数页面来自插件贡献。", "secondary"),
             },
         });
 
@@ -559,7 +579,7 @@ internal sealed class WorkspacePage : UserControl, IPageActivated, IPageDeactiva
             {
                 Margin = new Thickness(28, 24, 28, 24),
                 Spacing = 16,
-                Children = { header, toolbar, statusBar, list, emptyState },
+                Children = { header, toolbar, statusBar, list, emptyState, clearFilter },
             },
         };
 
@@ -650,7 +670,8 @@ internal sealed class WorkspacePage : UserControl, IPageActivated, IPageDeactiva
     private void UpdateSummary()
     {
         var enabled = packageIds.Count(PluginState.IsEnabled);
-        summary.Text = "已安装 " + packageIds.Count + " · 已启用 " + enabled;
+        var running = packageIds.Count(id => EntryFor(id)?.State == PackageState.Running);
+        summary.Text = "已安装 " + packageIds.Count + " · 已启用 " + enabled + " · 运行中 " + running;
     }
 
     private void ApplyFilter()
@@ -668,12 +689,14 @@ internal sealed class WorkspacePage : UserControl, IPageActivated, IPageDeactiva
             }
 
             var entry = EntryFor(package.Id);
-            var state = entry?.State ?? PackageState.Disabled;
+            var enabledPreference = PluginState.IsEnabled(package.Id);
             var keep = mode switch
             {
-                1 => state == PackageState.Running,
-                2 => state != PackageState.Running && state != PackageState.Failed,
-                3 => state == PackageState.Failed,
+                // 前两项按“启用偏好”，后两项按“运行时实际状态”，不要把两者混成同一个词。
+                1 => enabledPreference,
+                2 => !enabledPreference,
+                3 => entry?.State == PackageState.Running,
+                4 => entry?.State == PackageState.Failed,
                 _ => true,
             };
             if (keep)
@@ -686,12 +709,18 @@ internal sealed class WorkspacePage : UserControl, IPageActivated, IPageDeactiva
             ? "还没有安装任何插件。点击「导入插件 .zip」添加，或把插件包解压到 " + RootDirectory
             : "没有符合当前筛选条件的插件。";
         emptyState.IsVisible = visible.Count == 0;
+        clearFilter.IsVisible = visible.Count == 0 && all.Count > 0;
     }
 
     private void ShowStatus(string message, bool isError)
     {
         statusText.Text = message;
-        statusText.WithClass(isError ? "danger" : "secondary");
+        statusText.Classes.Remove("danger");
+        if (isError)
+        {
+            statusText.Classes.Add("danger");
+        }
+
         statusBar.IsVisible = true;
         statusTimer?.Dispose();
         // 状态自己收起来，避免一直占着一行并挤动列表。
@@ -701,7 +730,9 @@ internal sealed class WorkspacePage : UserControl, IPageActivated, IPageDeactiva
     private Control Row(PluginPackage package)
     {
         var entry = EntryFor(package.Id);
-        var state = entry?.State ?? PackageState.Disabled;
+        var runtimeLabel = entry is null
+            ? (App.Runtime is null ? "运行时未就绪" : "未加载")
+            : HomePage.DescribeState(entry.State);
 
         var avatar = new Border
         {
@@ -716,12 +747,12 @@ internal sealed class WorkspacePage : UserControl, IPageActivated, IPageDeactiva
                 FontWeight = global::Avalonia.Media.FontWeight.SemiBold,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
-            }.Themed(TextBlock.ForegroundProperty, "ExusiAccentBrush"),
+            }.Themed(TextBlock.ForegroundProperty, "ExusiAccentTextBrush"),
         }.Themed(Border.BackgroundProperty, "ExusiSurfaceHoverBrush");
 
         var nameRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         nameRow.Children.Add(new TextBlock { Text = package.Name }.WithClass("cardTitle"));
-        var pill = Ui.Pill(HomePage.DescribeState(state), HomePage.BrushForState(state));
+        var pill = Ui.Pill(runtimeLabel, entry is null ? "ExusiTextSecondaryBrush" : HomePage.BrushForState(entry.State));
         nameRow.Children.Add(pill);
 
         var info = new StackPanel
@@ -744,7 +775,8 @@ internal sealed class WorkspacePage : UserControl, IPageActivated, IPageDeactiva
         var updating = false;
         var toggle = new ToggleSwitch
         {
-            IsChecked = state == PackageState.Running || (entry is null && PluginState.IsEnabled(package.Id)),
+            // 开关表达“启用偏好”，状态徽标表达运行时实际结果，两者不能互相硬凑。
+            IsChecked = PluginState.IsEnabled(package.Id),
             OnContent = "启用",
             OffContent = "禁用",
             MinWidth = 88,
@@ -767,31 +799,19 @@ internal sealed class WorkspacePage : UserControl, IPageActivated, IPageDeactiva
             }
 
             var on = toggle.IsChecked == true;
-            // 连点会把两次切换交错，先锁住开关、完成后再放开。
+            // 同一张卡片的连点锁住开关；跨卡片的启停与导入/导出/卸载由事务服务的同一把 gate 串行化。
             toggle.IsEnabled = false;
             try
             {
-                if (App.Runtime is not { } runtime)
+                var result = await PluginPackageTransactions.Current.SetEnabledAsync(package.Id, on);
+                SetToggle(result.Enabled);
+                if (!result.Success)
                 {
-                    SetToggle(!on);
-                    ShowStatus("插件运行时尚未就绪，请稍后再试。", isError: true);
-                    return;
-                }
-
-                await runtime.SetEnabledAsync(package.Id, on);
-                var after = EntryFor(package.Id);
-                var actual = after?.State ?? PackageState.Disabled;
-                if (on && actual != PackageState.Running)
-                {
-                    PluginState.SetEnabled(package.Id, false);
-                    SetToggle(false);
-                    ShowStatus(package.Name + " 启用失败，已保持禁用。" +
-                               (after?.FailureMessage is { } message ? "原因：" + message : string.Empty), isError: true);
+                    ShowStatus(package.Name + " " + (result.FailureMessage ?? "切换失败，已保持原状态。"), isError: true);
                 }
                 else
                 {
-                    PluginState.SetEnabled(package.Id, on);
-                    ShowStatus(package.Name + (on ? " 已启用。" : " 已禁用。"), isError: false);
+                    ShowStatus(package.Name + (result.Enabled ? " 已启用。" : " 已禁用。"), isError: false);
                 }
 
                 UpdateSummary();
@@ -855,70 +875,28 @@ internal sealed class WorkspacePage : UserControl, IPageActivated, IPageDeactiva
     private async Task UninstallAsync(PluginPackage package)
     {
         if (!await ConfirmAsync(this, "卸载插件",
-                "将停止并永久删除 " + package.Name + " 的插件目录，此操作不可撤销。", "卸载"))
+                "将停止 " + package.Name + "，并把它从插件根目录原子移入事务回收站后清理。此操作不可撤销；若文件仍被占用，原目录会完整保留并保持禁用。",
+                "卸载"))
         {
             return;
         }
 
         try
         {
-            var runtime = App.Runtime;
-            // 先停止插件：程序集仍被进程占用时目录删不掉。并且必须在删除成功后才
-            // Forget / 移出列表——目录还在盘上时 Forget 会抹掉禁用状态、把插件从列表移除，
-            // 下次启动发现阶段又会把它当作正常安装重新启用（旧实现就是这样“卸载失败即复活”）。
-            var entry = runtime?.Entries.FirstOrDefault(item =>
-                string.Equals(item.Package.Manifest.Id, package.Id, StringComparison.OrdinalIgnoreCase));
-            var pluginEntry = entry is not null && entry.Package.Manifest.Type == PackageType.Plugin;
-            if (pluginEntry)
+            var result = await PluginPackageTransactions.Current.UninstallAsync(package.Id, lifetime.Token);
+            if (result.Success)
             {
-                await runtime!.SetEnabledAsync(package.Id, false);
-            }
-            else if (runtime is not null && entry is not null)
-            {
-                await runtime.RemoveAsync(package.Id);
-                entry = null;
+                packageIds.RemoveAll(id => string.Equals(id, package.Id, StringComparison.OrdinalIgnoreCase));
+                all = all.Where(item => !string.Equals(item.Id, package.Id, StringComparison.OrdinalIgnoreCase)).ToArray();
             }
 
-            var directory = PluginState.PackageDirectory(package.Id);
-            var deleted = true;
-            try
-            {
-                if (Directory.Exists(directory))
-                {
-                    Directory.Delete(directory, recursive: true);
-                }
-            }
-            catch (IOException)
-            {
-                deleted = false;
-            }
-            catch (UnauthorizedAccessException)
-            {
-                deleted = false;
-            }
-
-            if (!deleted)
-            {
-                // 目录仍在盘上：保留禁用状态（持久化），不 Forget、不移出列表。
-                // 这样下次启动不会把残留包重新启用，用户也能看到失败并重试卸载。
-                PluginState.SetEnabled(package.Id, false);
-                UpdateSummary();
-                ApplyFilter();
-                ShowStatus(package.Name + " 卸载未完成：插件文件仍被占用，已保持禁用；请关闭占用程序后重试。", isError: true);
-                return;
-            }
-
-            if (runtime is not null && entry is not null)
-            {
-                await runtime.RemoveAsync(package.Id);
-            }
-
-            PluginState.Forget(package.Id);
-            packageIds.RemoveAll(id => string.Equals(id, package.Id, StringComparison.OrdinalIgnoreCase));
-            all = all.Where(item => !string.Equals(item.Id, package.Id, StringComparison.OrdinalIgnoreCase)).ToArray();
+            // 失败可能只停掉了运行时或已改禁用偏好；无论成功失败都按真实状态刷新列表。
             ApplyFilter();
             UpdateSummary();
-            ShowStatus(package.Name + " 已卸载，插件文件已删除。", isError: false);
+            ShowStatus(package.Name + " " + result.Message, isError: !result.Success);
+        }
+        catch (OperationCanceledException)
+        {
         }
         catch (Exception exception)
         {
@@ -949,21 +927,43 @@ internal sealed class WorkspacePage : UserControl, IPageActivated, IPageDeactiva
             }
 
             importButton.IsEnabled = false;
-            var result = await Task.Run(() => ImportCore(path), lifetime.Token);
-            if (result is null)
+            var outcome = await PluginPackageTransactions.Current.ImportAsync(
+                path,
+                async (staged, existing) =>
+                {
+                    var installed = existing is null
+                        ? string.Empty
+                        : "当前已安装 " + existing.DisplayName + " " + existing.Version + "。";
+                    return await ConfirmAsync(this, "替换插件",
+                        installed + "将先完整停止旧版本，再用 " + staged.DisplayName + " " + staged.Version +
+                        " 替换其插件目录。旧版本会保留到替换成功；任何一步失败都会保持或恢复旧文件与原启用偏好。" +
+                        "替换完成后需重启 ExusiAI 才会加载新版本。",
+                        "停止并替换");
+                },
+                lifetime.Token);
+            if (outcome.Canceled)
             {
-                ShowStatus("导入失败：压缩包里没有可识别的 package.json。", isError: true);
+                ShowStatus(outcome.Message, isError: false);
                 return;
             }
 
-            if (!packageIds.Contains(result, StringComparer.OrdinalIgnoreCase))
+            if (!outcome.Success)
             {
-                packageIds.Add(result);
+                ShowStatus(outcome.Message, isError: true);
+                return;
+            }
+
+            var id = outcome.PackageId!;
+            if (!packageIds.Contains(id, StringComparer.OrdinalIgnoreCase))
+            {
+                packageIds.Add(id);
             }
 
             await RefreshAsync();
-            // 运行时只在启动时注册插件包，新导入的包要重启后才会出现在导航里。
-            ShowStatus("已导入 " + result + "。重启 ExusiAI 后该插件才会被加载。", isError: false);
+            UpdateSummary();
+            ApplyFilter();
+            // 运行时只在启动时注册插件包；替换后新版本也必须重启才会进入导航。
+            ShowStatus(outcome.Message, isError: false);
         }
         catch (OperationCanceledException)
         {
@@ -975,59 +975,6 @@ internal sealed class WorkspacePage : UserControl, IPageActivated, IPageDeactiva
         finally
         {
             importButton.IsEnabled = true;
-        }
-    }
-
-    private static string? ImportCore(string archivePath)
-    {
-        var temp = Path.Combine(new AppPaths().TempDirectory, "import-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(temp);
-        try
-        {
-            System.IO.Compression.ZipFile.ExtractToDirectory(archivePath, temp);
-            // 只认层级最浅的 package.json：压缩包里可能夹带示例或 node_modules。
-            var manifest = Directory.GetFiles(temp, "package.json", SearchOption.AllDirectories)
-                .OrderBy(item => item.Count(character => character == Path.DirectorySeparatorChar))
-                .FirstOrDefault();
-            if (manifest is null)
-            {
-                return null;
-            }
-
-            var node = JsonNode.Parse(File.ReadAllText(manifest)) as JsonObject;
-            var id = node?["id"]?.GetValue<string>();
-            // 这里不能只判空：清单里写 "../settings" 会让 PackageDirectory 解析到
-            // packages 目录之外，随后的递归删除会直接抹掉应用设置。
-            if (id is null || !ManifestValidator.IsValidPackageId(id))
-            {
-                return null;
-            }
-
-            var source = Path.GetDirectoryName(manifest)!;
-            var target = PluginState.PackageDirectory(id);
-            var staging = target + ".staging-" + Guid.NewGuid().ToString("N")[..6];
-            CopyDirectory(source, staging);
-            if (Directory.Exists(target))
-            {
-                Directory.Delete(target, recursive: true);
-            }
-
-            Directory.Move(staging, target);
-            return id;
-        }
-        catch (Exception)
-        {
-            return null;
-        }
-        finally
-        {
-            try
-            {
-                Directory.Delete(temp, recursive: true);
-            }
-            catch (Exception)
-            {
-            }
         }
     }
 
@@ -1053,23 +1000,8 @@ internal sealed class WorkspacePage : UserControl, IPageActivated, IPageDeactiva
                 return;
             }
 
-            var source = PluginState.PackageDirectory(package.Id);
-            if (!Directory.Exists(source))
-            {
-                ShowStatus("导出失败：插件目录不存在。", isError: true);
-                return;
-            }
-
-            await Task.Run(() =>
-            {
-                if (File.Exists(path))
-                {
-                    File.Delete(path);
-                }
-
-                System.IO.Compression.ZipFile.CreateFromDirectory(source, path);
-            }, lifetime.Token);
-            ShowStatus("已导出 " + Path.GetFileName(path) + "。", isError: false);
+            var result = await PluginPackageTransactions.Current.ExportAsync(package.Id, path, lifetime.Token);
+            ShowStatus(result.Message, isError: !result.Success);
         }
         catch (OperationCanceledException)
         {
@@ -1077,20 +1009,6 @@ internal sealed class WorkspacePage : UserControl, IPageActivated, IPageDeactiva
         catch (Exception exception)
         {
             ShowStatus("导出失败：" + exception.Message, isError: true);
-        }
-    }
-
-    private static void CopyDirectory(string source, string target)
-    {
-        Directory.CreateDirectory(target);
-        foreach (var file in Directory.GetFiles(source))
-        {
-            File.Copy(file, Path.Combine(target, Path.GetFileName(file)), true);
-        }
-
-        foreach (var directory in Directory.GetDirectories(source))
-        {
-            CopyDirectory(directory, Path.Combine(target, Path.GetFileName(directory)));
         }
     }
 

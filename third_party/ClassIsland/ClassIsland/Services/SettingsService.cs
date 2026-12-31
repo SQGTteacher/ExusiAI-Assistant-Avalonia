@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -175,8 +175,12 @@ public class SettingsService(ILogger<SettingsService> Logger, IManagementService
             return;
         }
         Logger.LogInformation(note == "" ? "写入配置文件。" : "写入配置文件：{}", note);
-        ConfigureFileHelper.SaveConfig(Path.Combine(CommonDirectories.AppRootFolderPath, "Settings.json"), Settings);
+        ConfigureFileHelper.SaveConfig(ConfigFilePath, Settings);
     }
+
+    internal string ConfigFilePath => Path.Combine(CommonDirectories.AppRootFolderPath, "Settings.json");
+
+    internal byte[] CreateConfigSnapshot() => ConfigureFileHelper.SerializeConfigToUtf8(Settings);
 
 
     public const BindingFlags SettingsPropertiesFlags = BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly;
@@ -199,7 +203,6 @@ public class SettingsService(ILogger<SettingsService> Logger, IManagementService
         if (info == null)
         {
             throw new KeyNotFoundException($"应用设置中找不到属性“{name}”。");
-            return false;
         }
 
         if (!isPropertyOverlayNotNull || propertyOverlay!.Contains(key))

@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
 using Avalonia.Controls;
@@ -39,6 +39,7 @@ public partial class ComponentsSettingsViewModel : ObservableRecipient
     [ObservableProperty] private Dictionary<MainWindowLineSettings, ListBox> _mainWindowLineListBoxCache = new();
     [ObservableProperty] private Dictionary<ListBox, MainWindowLineSettings> _mainWindowLineListBoxCacheReversed = new();
     [ObservableProperty] private bool _isSelectedComponentOnRoot = false;
+    [ObservableProperty] private string _componentUsageSummary = ComponentProfileMetrics.CreateSummary(0, 0);
 
     public static FuncValueConverter<int, double> ComponentsEditorHeightConverter { get; } = new(x => x * 43.2);
 
@@ -57,5 +58,12 @@ public partial class ComponentsSettingsViewModel : ObservableRecipient
         ComponentsService = componentsService;
         SettingsService = settingsService;
         DropHandler = new ComponentsSettingsPageDropHandler(this);
+    }
+
+    public void RefreshComponentUsageSummary()
+    {
+        ComponentUsageSummary = ComponentProfileMetrics.CreateSummary(
+            ComponentProfileMetrics.CountInstances(ComponentsService.CurrentComponents),
+            ComponentRegistryService.Registered.Count);
     }
 }

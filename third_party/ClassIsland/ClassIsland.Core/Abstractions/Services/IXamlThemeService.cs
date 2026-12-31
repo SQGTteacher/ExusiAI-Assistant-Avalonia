@@ -1,4 +1,4 @@
-﻿using System.Collections.ObjectModel;
+using System.Collections.ObjectModel;
 using Avalonia.Controls;
 using ClassIsland.Core.Models.Plugin;
 using ClassIsland.Core.Models.XamlTheme;
@@ -29,6 +29,12 @@ public interface IXamlThemeService
     /// 重载全部主题
     /// </summary>
     void LoadAllThemes();
+
+    /// <summary>
+    /// 原子地启用或关闭一个 XAML 主题：立即重载并校验，失败时恢复原启用列表与样式。
+    /// 只能在 UI 线程调用。
+    /// </summary>
+    Task<XamlThemeChangeResult> SetThemeEnabledAsync(string themeId, bool isEnabled);
 
     /// <summary>
     /// 已将主题仓库与本地主题合并的全部主题

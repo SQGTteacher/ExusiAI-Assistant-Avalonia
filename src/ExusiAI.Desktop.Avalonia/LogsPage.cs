@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
@@ -32,10 +33,17 @@ internal sealed class LogsPage : UserControl, IPageActivated
     private readonly TextBlock statusText = new TextBlock();
     private readonly Border statusBar;
     private readonly Button refresh;
+    private readonly List<Grid> rowGrids = new();
+
+    private const string WideColumns = "*,140,88,72,Auto";
+    private const string CompactColumns = "*,112,64,56,Auto";
+    private const double CompactThreshold = 620;
 
     private CancellationTokenSource? lifetime;
     private IDisposable? statusTimer;
     private bool loading;
+    private Grid? columnHeaderGrid;
+    private double layoutWidth;
 
     public LogsPage()
     {
@@ -87,8 +95,7 @@ internal sealed class LogsPage : UserControl, IPageActivated
             Children =
             {
                 Ui.Label("运行日志", "pageTitle"),
-                // 文案与真实剪枝口径一致：宿主日志按次轮转，插件日志目前不自动清理。
-                Ui.Label("宿主日志每次启动一个文件，保留最近 10 次；插件日志不自动清理。双击行可打开文件。", "secondary"),
+                Ui.Label("宿主与插件的运行时日志写进同一个会话文件，每次启动一个、保留最近 10 次；插件故障报告不自动清理。双击行可打开文件。", "secondary"),
             },
         });
 
@@ -111,20 +118,26 @@ internal sealed class LogsPage : UserControl, IPageActivated
         root.Children.Add(columnHeader);
         Grid.SetRow(listHost, 4);
         root.Children.Add(listHost);
+        root.SizeChanged += (_, _) =>
+        {
+            layoutWidth = root.Bounds.Width;
+            ApplyColumnLayout();
+        };
         Content = root;
     }
 
     private static string LogsDirectory => new AppPaths().LogsDirectory;
 
-    private static Control ColumnHeader()
+    private Grid ColumnHeader()
     {
         // 列宽必须与数据行的 ColumnDefinitions 完全一致，否则表头与内容对不齐。
         var grid = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("*,140,88,72,Auto"),
-            ColumnSpacing = 12,
+            ColumnDefinitions = ColumnsForCurrentWidth(),
+            ColumnSpacing = CurrentColumnSpacing(),
             Margin = new Thickness(12, 0, 12, 0),
         };
+        columnHeaderGrid = grid;
         grid.Children.Add(Ui.Label("文件", "secondary"));
         var time = Ui.Label("时间", "secondary");
         Grid.SetColumn(time, 1);
@@ -137,7 +150,33 @@ internal sealed class LogsPage : UserControl, IPageActivated
         source.HorizontalAlignment = HorizontalAlignment.Right;
         Grid.SetColumn(source, 3);
         grid.Children.Add(source);
+        var action = Ui.Label("操作", "secondary");
+        action.HorizontalAlignment = HorizontalAlignment.Right;
+        Grid.SetColumn(action, 4);
+        grid.Children.Add(action);
         return grid;
+    }
+
+    private bool IsCompact => layoutWidth > 0 && layoutWidth < CompactThreshold;
+
+    private ColumnDefinitions ColumnsForCurrentWidth() =>
+        new(IsCompact ? CompactColumns : WideColumns);
+
+    private double CurrentColumnSpacing() => IsCompact ? 8 : 12;
+
+    private void ApplyColumnLayout()
+    {
+        if (columnHeaderGrid is not null)
+        {
+            columnHeaderGrid.ColumnDefinitions = ColumnsForCurrentWidth();
+            columnHeaderGrid.ColumnSpacing = CurrentColumnSpacing();
+        }
+
+        foreach (var grid in rowGrids)
+        {
+            grid.ColumnDefinitions = ColumnsForCurrentWidth();
+            grid.ColumnSpacing = CurrentColumnSpacing();
+        }
     }
 
     protected override void OnAttachedToVisualTree(global::Avalonia.VisualTreeAttachmentEventArgs e)
@@ -177,22 +216,34 @@ internal sealed class LogsPage : UserControl, IPageActivated
         refresh.IsEnabled = false;
         try
         {
-            var snapshot = await Task.Run(LogFileIndex.Snapshot, lifetime?.Token ?? CancellationToken.None);
+            var scan = await Task.Run(LogFileIndex.Snapshot, lifetime?.Token ?? CancellationToken.None);
             if (lifetime is null || lifetime.IsCancellationRequested)
             {
                 return;
             }
 
             lastScan = DateTime.UtcNow;
+            rowGrids.Clear();
             files.Clear();
-            foreach (var entry in snapshot)
+            foreach (var entry in scan.Files)
             {
                 files.Add(entry);
             }
 
-            summary.Text = "共 " + snapshot.Count + " 个 · 最近扫描 " + DateTime.Now.ToString("HH:mm:ss");
-            empty.Text = "日志目录里还没有文件。应用启动后会自动生成第一条日志。";
-            empty.IsVisible = snapshot.Count == 0;
+            summary.Text = "共 " + scan.Files.Count + " 个 · 最近扫描 " + DateTime.Now.ToString("HH:mm:ss");
+            if (scan.Errors.Count > 0)
+            {
+                // 权限/IO 失败不能落成“还没有日志”：必须让用户看到是读不到。
+                var message = string.Join("；", scan.Errors);
+                empty.Text = "无法读取日志目录：" + message;
+                empty.IsVisible = scan.Files.Count == 0;
+                ShowStatus("部分日志目录无法读取：" + message, isError: true);
+            }
+            else
+            {
+                empty.Text = "日志目录里还没有文件。应用启动后会自动生成第一条日志。";
+                empty.IsVisible = scan.Files.Count == 0;
+            }
         }
         catch (OperationCanceledException)
         {
@@ -242,10 +293,18 @@ internal sealed class LogsPage : UserControl, IPageActivated
         open.Click += async (_, _) => await ShellHelper.OpenWithFallbackAsync(open, entry.Path, statusText);
         global::Avalonia.Automation.AutomationProperties.SetName(open, "打开日志 " + Path.GetFileName(entry.Path));
 
+        var copy = new Button { Content = "复制", VerticalAlignment = VerticalAlignment.Center };
+        copy.Click += async (_, _) =>
+        {
+            var copied = await ShellHelper.TryCopyAsync(copy, entry.Path);
+            ShowStatus(copied ? "已复制日志路径：" + entry.Path : "复制失败：剪贴板不可用。", isError: !copied);
+        };
+        global::Avalonia.Automation.AutomationProperties.SetName(copy, "复制日志路径 " + Path.GetFileName(entry.Path));
+
         var grid = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("*,140,88,72,Auto"),
-            ColumnSpacing = 12,
+            ColumnDefinitions = ColumnsForCurrentWidth(),
+            ColumnSpacing = CurrentColumnSpacing(),
         };
         grid.Children.Add(name);
         Grid.SetColumn(time, 1);
@@ -253,9 +312,16 @@ internal sealed class LogsPage : UserControl, IPageActivated
         Grid.SetColumn(size, 2);
         grid.Children.Add(size);
         grid.Children.Add(source);
-        var action = open;
-        Grid.SetColumn(action, 4);
-        grid.Children.Add(action);
+        var actions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 4,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { open, copy },
+        };
+        Grid.SetColumn(actions, 4);
+        grid.Children.Add(actions);
+        rowGrids.Add(grid);
 
         return new Border
         {
@@ -275,10 +341,10 @@ internal sealed class LogsPage : UserControl, IPageActivated
         var name = Path.GetFileName(path);
         if (name.StartsWith("exusiai-", StringComparison.OrdinalIgnoreCase))
         {
-            return "宿主";
+            return "会话";
         }
 
-        return name.StartsWith("plugin-", StringComparison.OrdinalIgnoreCase) ? "插件" : "其它";
+        return name.StartsWith("plugin-", StringComparison.OrdinalIgnoreCase) ? "故障报告" : "其它";
     }
 
     private static string SourceBrush(string path) =>

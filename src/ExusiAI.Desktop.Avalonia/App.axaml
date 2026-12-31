@@ -6,7 +6,7 @@
             xmlns:styling="clr-namespace:FluentAvalonia.Styling;assembly=FluentAvalonia"
             Name="ExusiAI">
   <ci:AppBase.Styles>
-    <styling:FluentAvaloniaTheme PreferSystemTheme="False" CustomAccentColor="DodgerBlue" />
+    <styling:FluentAvaloniaTheme PreferSystemTheme="False" CustomAccentColor="#7C6CF0" />
     <StyleInclude Source="avares://ClassIsland.Core/StylesBase.axaml" />
     <StyleInclude Source="avares://ClassIsland/Controls/ScheduleDataGrid/ScheduleDataGridCellControl.axaml" />
     <StyleInclude Source="avares://ClassIsland/Controls/ScheduleDataGrid/ScheduleDataGridColHeaderControl.axaml" />

@@ -22,48 +22,8 @@
                        IsSettingsVisible="False"
                        IsBackButtonVisible="False"
                        Background="{DynamicResource ExusiNavBrush}">
-      <fa:NavigationView.MenuItems>
-        <fa:NavigationViewItemHeader Content="ExusiAI" />
-
-        <fa:NavigationViewItem Content="首页" Tag="home">
-          <fa:NavigationViewItem.IconSource>
-            <fa:SymbolIconSource Symbol="Home" />
-          </fa:NavigationViewItem.IconSource>
-        </fa:NavigationViewItem>
-        <fa:NavigationViewItem Content="插件管理" Tag="workspace">
-          <fa:NavigationViewItem.IconSource>
-            <fa:SymbolIconSource Symbol="AllApps" />
-          </fa:NavigationViewItem.IconSource>
-        </fa:NavigationViewItem>
-        <fa:NavigationViewItem Content="控件库" Tag="gallery">
-          <fa:NavigationViewItem.IconSource>
-            <fa:SymbolIconSource Symbol="Library" />
-          </fa:NavigationViewItem.IconSource>
-        </fa:NavigationViewItem>
-
-        <fa:NavigationViewItemSeparator />
-        <fa:NavigationViewItemHeader Content="教学工具" />
-
-        <fa:NavigationViewItem Content="ClassIsland" Tag="classisland-settings">
-          <fa:NavigationViewItem.IconSource>
-            <fa:SymbolIconSource Symbol="Clock" />
-          </fa:NavigationViewItem.IconSource>
-        </fa:NavigationViewItem>
-
-        <fa:NavigationViewItemSeparator />
-        <fa:NavigationViewItemHeader Content="系统" />
-
-        <fa:NavigationViewItem Content="应用设置" Tag="settings">
-          <fa:NavigationViewItem.IconSource>
-            <fa:SymbolIconSource Symbol="Settings" />
-          </fa:NavigationViewItem.IconSource>
-        </fa:NavigationViewItem>
-        <fa:NavigationViewItem Content="运行日志" Tag="logs">
-          <fa:NavigationViewItem.IconSource>
-            <fa:SymbolIconSource Symbol="Document" />
-          </fa:NavigationViewItem.IconSource>
-        </fa:NavigationViewItem>
-      </fa:NavigationView.MenuItems>
+      <!-- 菜单由 MainWindow.RebuildNavigation() 按“内置页 + 运行时插件贡献”生成：
+           静态 XAML 菜单无法给插件页分组，也无法把子页（作业设置）隐藏而保留路由。 -->
     </fa:NavigationView>
     <!-- 内容底板：宽度跟随右侧剩余空间。滚动交给页面自己负责，
          外壳不再包一层 ScrollViewer，否则页面内已有的滚动区会永远滚不动。 -->

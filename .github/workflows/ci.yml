@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - main
-      - "feat/**"
     paths-ignore:
       - "**/*.md"
       - "docs/**"
@@ -64,7 +63,9 @@ jobs:
             "tests/ExusiAI.Core.Tests/ExusiAI.Core.Tests.csproj",
             "tests/ExusiAI.Theme.Tests/ExusiAI.Theme.Tests.csproj",
             "tests/ExusiAI.Extension.Runtime.Tests/ExusiAI.Extension.Runtime.Tests.csproj",
-            "tests/ExusiAI.Plugin.HomeworkBoard.Tests/ExusiAI.Plugin.HomeworkBoard.Tests.csproj"
+            "tests/ExusiAI.Plugin.HomeworkBoard.Tests/ExusiAI.Plugin.HomeworkBoard.Tests.csproj",
+            "tests/ExusiAI.ClassIsland.Tests/ExusiAI.ClassIsland.Tests.csproj",
+            "tests/ExusiAI.Desktop.Avalonia.Tests/ExusiAI.Desktop.Avalonia.Tests.csproj"
           )
 
           foreach ($project in $tests) {
@@ -79,11 +80,13 @@ jobs:
             "tests/ExusiAI.Core.Tests/ExusiAI.Core.Tests.csproj",
             "tests/ExusiAI.Theme.Tests/ExusiAI.Theme.Tests.csproj",
             "tests/ExusiAI.Extension.Runtime.Tests/ExusiAI.Extension.Runtime.Tests.csproj",
-            "tests/ExusiAI.Plugin.HomeworkBoard.Tests/ExusiAI.Plugin.HomeworkBoard.Tests.csproj"
+            "tests/ExusiAI.Plugin.HomeworkBoard.Tests/ExusiAI.Plugin.HomeworkBoard.Tests.csproj",
+            "tests/ExusiAI.ClassIsland.Tests/ExusiAI.ClassIsland.Tests.csproj",
+            "tests/ExusiAI.Desktop.Avalonia.Tests/ExusiAI.Desktop.Avalonia.Tests.csproj"
           )
 
           foreach ($project in $tests) {
-            dotnet test $project --configuration Release --no-build --logger "console;verbosity=normal"
+            node scripts/run-tests.mjs $project --configuration Release --no-build --logger "console;verbosity=normal"
             if ($LASTEXITCODE -ne 0) { throw "Tests failed: $project" }
           }
 

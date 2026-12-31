@@ -48,7 +48,7 @@ namespace ClassIsland.Views.SettingPages;
 /// </summary>
 ///
 [FullWidthPage]
-[SettingsPageInfo("classisland.plugins", "插件", "\ue071", "\ue071", SettingsPageCategory.External)]
+[SettingsPageInfo("classisland.plugins", "ClassIsland 插件", "\ue071", "\ue071", SettingsPageCategory.External)]
 public partial class PluginsSettingsPage : SettingsPageBase
 {
     public PluginsSettingsPageViewModel ViewModel { get; } = IAppHost.GetService<PluginsSettingsPageViewModel>();
@@ -58,20 +58,14 @@ public partial class PluginsSettingsPage : SettingsPageBase
     private IStorageProvider? StorageProvider => TopLevel.GetTopLevel(this)?.StorageProvider;
 
     private CancellationTokenSource DocumentLoadingCancellationTokenSource { get; set; } = new();
+    private IDisposable? marketExceptionSubscription;
+    private int marketExceptionEpoch;
 
     public PluginsSettingsPage()
     {
         InitializeComponent();
         DataContext = this;
 
-        ViewModel.PluginMarketService.ObservableForProperty(x => x.Exception)
-            .Subscribe(_ =>
-            {
-                if (ViewModel.PluginMarketService.Exception != null)
-                {
-                    this.ShowErrorToast("无法加载插件源", ViewModel.PluginMarketService.Exception);
-                }
-            });
         if (DateTime.Now - ViewModel.SettingsService.Settings.LastRefreshPluginSourceTime >= TimeSpan.FromDays(7))
         {
             _ = ViewModel.PluginMarketService.RefreshPluginSourceAsync();
@@ -635,6 +629,21 @@ public partial class PluginsSettingsPage : SettingsPageBase
     {
         ViewModel.PropertyChanged += ViewModelOnPropertyChanged;
         ViewModel.PluginMarketService.RestartRequested += OnPluginMarketServiceOnRestartRequested;
+        marketExceptionSubscription?.Dispose();
+        var epoch = ++marketExceptionEpoch;
+        var market = ViewModel.PluginMarketService;
+        marketExceptionSubscription = market.ObservableForProperty(x => x.Exception).Subscribe(_ =>
+        {
+            var exception = market.Exception;
+            if (exception is null) return;
+            // 市场刷新可在后台完成；只为仍活跃的本页且在通知排队期间未离页时回 UI 提示。
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (epoch == marketExceptionEpoch && marketExceptionSubscription is not null
+                    && ReferenceEquals(market.Exception, exception))
+                    this.ShowErrorToast("无法加载插件源", exception);
+            });
+        });
     }
 
     private void OnPluginMarketServiceOnRestartRequested(object? sender, EventArgs args)
@@ -650,6 +659,9 @@ public partial class PluginsSettingsPage : SettingsPageBase
     {
         ViewModel.PropertyChanged -= ViewModelOnPropertyChanged;
         ViewModel.PluginMarketService.RestartRequested -= OnPluginMarketServiceOnRestartRequested;
+        ++marketExceptionEpoch;
+        marketExceptionSubscription?.Dispose();
+        marketExceptionSubscription = null;
     }
 
     private void ButtonOpenMarket_OnClick(object sender, RoutedEventArgs e)

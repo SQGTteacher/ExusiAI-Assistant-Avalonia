@@ -1,4 +1,6 @@
+using System.Globalization;
 using Avalonia;
+using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Threading;
 using Avalonia.Media.Imaging;
 using ExusiAI.Plugin.HomeworkBoard.Models;
@@ -12,6 +14,8 @@ namespace ExusiAI.Plugin.HomeworkBoard.Views;
 internal sealed class HomeworkBoardWindowHost : IDisposable
 {
     private readonly HomeworkBoardSession session;
+    private readonly object exportGate = new();
+    private BoardExportLease? activeLease;
     private HomeworkBoardWindow? window;
     private bool shown;
 
@@ -150,7 +154,13 @@ internal sealed class HomeworkBoardWindowHost : IDisposable
     private void CloseOnUiThread()
     {
         HideWindow();
-        session.Save();
+        _ = SaveAfterCloseAsync();
+    }
+
+    private async Task SaveAfterCloseAsync()
+    {
+        try { await session.SaveAsync().ConfigureAwait(true); }
+        catch (Exception ex) { session.Logger.Warning("看板退出保存失败：" + ex.Message); }
     }
 
     private void HideWindow()
@@ -182,15 +192,58 @@ internal sealed class HomeworkBoardWindowHost : IDisposable
 
         lastSeenToday = today;
         session.Logger.Information("作业看板跨天自动轮换到 " + HomeworkDay.Format(today));
-        session.GoToToday();
+        _ = RolloverAsync();
+    }
+
+    private async Task RolloverAsync()
+    {
+        try { await session.GoToTodayAsync().ConfigureAwait(true); }
+        catch (Exception ex) { session.Logger.Warning("看板跨天自动轮换失败：" + ex.Message); }
     }
 
     /// <summary>
-    /// 把当前日期的看板渲染成 PNG 并返回文件路径。未在展示时临时进入展示，
-    /// 渲染完恢复原状态（隐藏），与 DailyHomework 的导出行为一致。
-    /// 必须从 UI 线程调用。
+    /// 把当前日期的全部看板页原子发布为独立 PNG 批次。固定会话快照，不改变 onScreen、不抢焦点。
+    /// 必须从 UI 线程调用；同会话互斥由导出租约保证。
     /// </summary>
-    public async Task<string> ExportImageAsync()
+    public Task<BoardExportResult> ExportImageAsync(CancellationToken cancellationToken = default)
+    {
+        EnsureCanExport();
+        var lease = BeginExport(cancellationToken, out var refusal);
+        if (lease is null)
+        {
+            return Task.FromResult(Refused(refusal));
+        }
+
+        try
+        {
+            var target = ResolveExportTarget(lease.Snapshot.TargetScreenIndex);
+            return ExportWithLeaseAsync(lease, target.Size, target.Scale);
+        }
+        catch
+        {
+            ReleaseHostLease(lease);
+            throw;
+        }
+    }
+
+    /// <summary>测试/宿主可指定目标 DIP 尺寸与倍率；不读屏幕也不显示窗口。</summary>
+    internal Task<BoardExportResult> ExportImageAsync(Size size, double scale, CancellationToken cancellationToken = default)
+    {
+        EnsureCanExport();
+        var lease = BeginExport(cancellationToken, out var refusal);
+        if (lease is null)
+        {
+            return Task.FromResult(Refused(refusal));
+        }
+
+        return ExportWithLeaseAsync(lease, size, scale);
+    }
+
+    internal BoardExportLimits ExportLimits { get; set; } = new();
+
+    internal BoardExportHooks? ExportHooks { get; set; }
+
+    private void EnsureCanExport()
     {
         if (disposed)
         {
@@ -201,56 +254,271 @@ internal sealed class HomeworkBoardWindowHost : IDisposable
         {
             throw new InvalidOperationException("导出图片必须在 UI 线程调用。");
         }
+    }
 
-        var wasOnScreen = onScreen;
-        ShowOnUiThread();
-        try
+    private BoardExportLease? BeginExport(CancellationToken cancellationToken, out string? refusal)
+    {
+        var lease = session.TryBeginExport(cancellationToken, out refusal);
+        if (lease is null)
         {
-            var target = window ?? throw new InvalidOperationException("看板窗口尚未创建。");
-            var board = target.Board;
-            // 等过渲染优先级：Show 之后尺寸变化与 BoardView 的 Rebuild 都要先跑完才能测量。
-            for (var attempt = 0; attempt < 5; attempt++)
+            return null;
+        }
+
+        lock (exportGate)
+        {
+            if (disposed)
             {
-                await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Render);
-                if (board.Bounds.Width >= 200 && board.Bounds.Height >= 200)
-                {
-                    break;
-                }
+                lease.Dispose();
+                refusal = "作业看板已停用。";
+                return null;
             }
 
-            var scale = target.RenderScaling;
+            activeLease = lease;
+        }
+
+        return lease;
+    }
+
+    private static BoardExportResult Refused(string? refusal) =>
+        new(0, [], [refusal ?? "导出未开始。"], false)
+        {
+            Outcome = refusal == "已有导出正在进行，请等待完成或先取消。" ? BoardExportOutcome.Busy : BoardExportOutcome.Failed,
+        };
+
+    private void ReleaseHostLease(BoardExportLease lease)
+    {
+        lock (exportGate)
+        {
+            if (ReferenceEquals(activeLease, lease))
+            {
+                activeLease = null;
+            }
+        }
+
+        lease.Dispose();
+    }
+
+    private async Task<BoardExportResult> ExportWithLeaseAsync(BoardExportLease lease, Size size, double scale)
+    {
+        var snapshot = lease.Snapshot;
+        var token = lease.Token;
+        var limits = ExportLimits ?? new BoardExportLimits();
+        var hooks = ExportHooks;
+        var files = new List<string>();
+        var errors = new List<string>();
+        var pageCount = 0;
+        var cancelled = false;
+        BoardView? board = null;
+        BoardExportBatch? batch = null;
+        var outcome = BoardExportOutcome.Failed;
+        string? batchDirectory = null;
+        try
+        {
             if (!double.IsFinite(scale) || scale <= 0)
             {
                 scale = 1.0;
             }
 
-            var width = (int)Math.Round(board.Bounds.Width * scale);
-            var height = (int)Math.Round(board.Bounds.Height * scale);
-            if (width < 1 || height < 1)
+            if (!double.IsFinite(size.Width) || !double.IsFinite(size.Height) || size.Width <= 0 || size.Height <= 0)
             {
-                throw new InvalidOperationException("看板尚未完成布局，无法导出。");
+                errors.Add("导出目标尺寸无效，无法完整排版。");
+                outcome = BoardExportOutcome.LayoutIncomplete;
+                return new BoardExportResult(0, files, errors, false) { Outcome = outcome };
             }
 
-            using var bitmap = new RenderTargetBitmap(new PixelSize(width, height), new Vector(96 * scale, 96 * scale));
-            bitmap.Render(board);
-            var path = session.Store.ExportPath(session.CurrentDate);
-            var directory = Path.GetDirectoryName(path);
-            if (!string.IsNullOrEmpty(directory))
+            var exactWidth = size.Width * scale;
+            var exactHeight = size.Height * scale;
+            if (!double.IsFinite(exactWidth) || !double.IsFinite(exactHeight) || exactWidth < 1 || exactHeight < 1
+                || exactWidth > int.MaxValue || exactHeight > int.MaxValue)
             {
-                Directory.CreateDirectory(directory);
+                errors.Add("导出目标像素尺寸超出可表示范围。");
+                outcome = BoardExportOutcome.LayoutIncomplete;
+                return new BoardExportResult(0, files, errors, false) { Outcome = outcome };
             }
 
-            bitmap.Save(path);
-            session.Logger.Information("作业看板导出图片：" + path + " " + width + "x" + height);
-            return path;
+            var width = (int)Math.Round(exactWidth);
+            var height = (int)Math.Round(exactHeight);
+            var pixelCount = (long)width * height;
+            var bitmapBytes = pixelCount * 4;
+            if (width > limits.MaxDimension || height > limits.MaxDimension || pixelCount > limits.MaxPixelCount
+                || bitmapBytes > limits.MaxBitmapBytes)
+            {
+                errors.Add("导出尺寸 " + width.ToString(CultureInfo.InvariantCulture) + "×" + height.ToString(CultureInfo.InvariantCulture)
+                    + " 超过像素或位图内存预算。");
+                outcome = BoardExportOutcome.LayoutIncomplete;
+                return new BoardExportResult(0, files, errors, false) { Outcome = outcome };
+            }
+
+            board = new BoardView(snapshot);
+            board.SetExportMode(true);
+            var plan = board.PrepareForExport(size);
+            pageCount = plan.PageCount;
+            if (!plan.IsComplete)
+            {
+                errors.Add(plan.IncompleteReason ?? "看板未能完整排版。");
+                outcome = BoardExportOutcome.LayoutIncomplete;
+                return new BoardExportResult(pageCount, files, errors, false) { Outcome = outcome };
+            }
+
+            if (pageCount == 0)
+            {
+                errors.Add("没有可导出的页面。");
+                outcome = BoardExportOutcome.Failed;
+                return new BoardExportResult(0, files, errors, false) { Outcome = outcome };
+            }
+
+            if (pageCount > limits.MaxPages)
+            {
+                errors.Add("页数超过导出预算（" + limits.MaxPages.ToString(CultureInfo.InvariantCulture) + " 页）。");
+                outcome = BoardExportOutcome.LayoutIncomplete;
+                return new BoardExportResult(pageCount, files, errors, false) { Outcome = outcome };
+            }
+
+            token.ThrowIfCancellationRequested();
+            batch = BoardExportBatch.Create(session.Store.Root, snapshot.Date, hooks);
+            for (var index = 0; index < pageCount; index++)
+            {
+                try
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (hooks?.BeforePage is not null)
+                    {
+                        await hooks.BeforePage(index, token);
+                    }
+
+                    token.ThrowIfCancellationRequested();
+                    board.ShowExportPage(index);
+                    board.Measure(size);
+                    board.Arrange(new Rect(size));
+                    await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Render);
+                    if (hooks?.AfterYield is not null)
+                    {
+                        await hooks.AfterYield(index, token);
+                    }
+
+                    token.ThrowIfCancellationRequested();
+                    board.Measure(size);
+                    board.Arrange(new Rect(size));
+
+                    var path = batch.PagePath(index, pageCount);
+                    using (var bitmap = new RenderTargetBitmap(new PixelSize(width, height), new Vector(96 * scale, 96 * scale)))
+                    {
+                        bitmap.Render(board);
+                        bitmap.Save(path);
+                    }
+
+                    FlushFile(path);
+                    hooks?.AfterSave?.Invoke(index, path);
+                    batch.VerifyPage(path, width, height);
+                    token.ThrowIfCancellationRequested();
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    errors.Add("第 " + (index + 1).ToString(CultureInfo.InvariantCulture) + " 页：" + ex.Message);
+                    break;
+                }
+            }
+
+            if (errors.Count == 0)
+            {
+                token.ThrowIfCancellationRequested();
+                try
+                {
+                    files.AddRange(batch.Publish(pageCount));
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    errors.Add("发布导出批次：" + ex.Message);
+                }
+            }
+
+            if (errors.Count == 0)
+            {
+                outcome = BoardExportOutcome.Completed;
+                batchDirectory = batch.FinalDirectory;
+                foreach (var file in files)
+                {
+                    session.Logger.Information("作业看板导出图片：" + file + " " + width.ToString(CultureInfo.InvariantCulture) + "x" + height.ToString(CultureInfo.InvariantCulture));
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            cancelled = true;
+            outcome = BoardExportOutcome.Cancelled;
+        }
+        catch (Exception ex)
+        {
+            errors.Add(ex.Message);
+            outcome = BoardExportOutcome.Failed;
         }
         finally
         {
-            if (!wasOnScreen)
-            {
-                Close();
-            }
+            board?.Detach();
+            batch?.Dispose();
+            ReleaseHostLease(lease);
         }
+
+        return new BoardExportResult(pageCount, files, errors, cancelled)
+        {
+            Outcome = outcome,
+            BatchDirectory = batchDirectory,
+        };
+    }
+
+    private static void FlushFile(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read);
+        stream.Flush(flushToDisk: true);
+    }
+
+    /// <summary>单页沿用旧名；多页按自然顺序编号，避免静默只导出第一页。</summary>
+    internal static string ExportPagePath(string basePath, int pageIndex, int pageCount)
+    {
+        if (pageCount <= 1)
+        {
+            return basePath;
+        }
+
+        var directory = Path.GetDirectoryName(basePath);
+        var stem = Path.GetFileNameWithoutExtension(basePath);
+        var digits = Math.Max(2, pageCount.ToString(CultureInfo.InvariantCulture).Length);
+        var name = stem + "-" + (pageIndex + 1).ToString("D" + digits.ToString(CultureInfo.InvariantCulture), CultureInfo.InvariantCulture) + ".png";
+        return string.IsNullOrEmpty(directory) ? name : Path.Combine(directory, name);
+    }
+
+    /// <summary>用目标屏的真实 DIP 尺寸确定导出排版；不 Show 窗口。</summary>
+    private (Size Size, double Scale) ResolveExportTarget(int targetScreenIndex)
+    {
+        var screens = window?.Screens;
+        if ((screens is null || screens.All.Count == 0)
+            && Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+        {
+            screens = desktop.MainWindow?.Screens;
+        }
+
+        if (screens is not null && screens.All.Count > 0)
+        {
+            var target = screens.All[Math.Clamp(targetScreenIndex, 0, screens.All.Count - 1)];
+            var scaling = target.Scaling > 0 ? target.Scaling : 1.0;
+            return (new Size(target.Bounds.Width / scaling, target.Bounds.Height / scaling), scaling);
+        }
+
+        if (window is not null && window.Bounds.Width >= 200 && window.Bounds.Height >= 200)
+        {
+            var scaling = window.RenderScaling > 0 ? window.RenderScaling : 1.0;
+            return (window.Bounds.Size, scaling);
+        }
+
+        return (new Size(1920, 1080), 1.0);
     }
 
     public void Dispose()
@@ -260,7 +528,14 @@ internal sealed class HomeworkBoardWindowHost : IDisposable
             return;
         }
 
-        disposed = true;
+        BoardExportLease? exporting;
+        lock (exportGate)
+        {
+            disposed = true;
+            exporting = activeLease;
+        }
+
+        exporting?.Cancel();
         var timer = rolloverTimer;
         rolloverTimer = null;
         if (timer is not null)

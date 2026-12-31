@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -23,6 +25,7 @@ using ClassIsland.Core.Controls.Ruleset;
 using ClassIsland.Core.Enums.SettingsWindow;
 using ClassIsland.Core.Helpers.UI;
 using ClassIsland.Core.Models.Components;
+using ClassIsland.Core.Services.Registry;
 using ClassIsland.Services;
 using ClassIsland.Shared;
 using ClassIsland.Shared.Helpers;
@@ -37,6 +40,10 @@ namespace ClassIsland.Views.SettingPages;
 [SettingsPageInfo("components", "组件", "\ue06f", "\ue06f", SettingsPageCategory.Internal)]
 public partial class ComponentsSettingsPage : SettingsPageBase
 {
+    private bool _isComponentUsageTracking;
+    private readonly HashSet<INotifyCollectionChanged> _observedUsageCollections = [];
+    private readonly HashSet<INotifyPropertyChanged> _observedUsageProperties = [];
+
     public ComponentsSettingsViewModel ViewModel { get; } = IAppHost.GetService<ComponentsSettingsViewModel>();
     
     public ComponentsSettingsPage()
@@ -46,6 +53,140 @@ public partial class ComponentsSettingsPage : SettingsPageBase
         ViewModel.SettingsService.Settings
             .ObservableForProperty(x => x.CurrentComponentConfig)
             .Subscribe(_ => ClearSelectedComponents());
+        ViewModel.RefreshComponentUsageSummary();
+        AttachedToVisualTree += ComponentsSettingsPage_OnAttachedToVisualTree;
+        DetachedFromVisualTree += ComponentsSettingsPage_OnDetachedFromVisualTree;
+    }
+
+    private void ComponentsSettingsPage_OnAttachedToVisualTree(object? sender, VisualTreeAttachmentEventArgs e)
+    {
+        AttachComponentUsageTracking();
+    }
+
+    private void ComponentsSettingsPage_OnDetachedFromVisualTree(object? sender, VisualTreeAttachmentEventArgs e)
+    {
+        DetachComponentUsageTracking();
+    }
+
+    private void AttachComponentUsageTracking()
+    {
+        if (_isComponentUsageTracking)
+            return;
+
+        _isComponentUsageTracking = true;
+        ViewModel.ComponentsService.PropertyChanged += ComponentsServiceOnPropertyChangedForUsage;
+        ComponentRegistryService.Registered.CollectionChanged += RegisteredComponentsOnCollectionChangedForUsage;
+        RebuildComponentUsageSubscriptions();
+    }
+
+    private void DetachComponentUsageTracking()
+    {
+        if (!_isComponentUsageTracking)
+            return;
+
+        _isComponentUsageTracking = false;
+        ViewModel.ComponentsService.PropertyChanged -= ComponentsServiceOnPropertyChangedForUsage;
+        ComponentRegistryService.Registered.CollectionChanged -= RegisteredComponentsOnCollectionChangedForUsage;
+        ClearComponentUsageObservers();
+    }
+
+    private void ComponentsServiceOnPropertyChangedForUsage(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(ViewModel.ComponentsService.CurrentComponents))
+            RebuildComponentUsageSubscriptions();
+    }
+
+    private void RegisteredComponentsOnCollectionChangedForUsage(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        ViewModel.RefreshComponentUsageSummary();
+    }
+
+    private void ComponentUsage_OnPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        var isStructuralChange =
+            (sender is ComponentProfile && e.PropertyName == nameof(ComponentProfile.Lines)) ||
+            (sender is MainWindowLineSettings && e.PropertyName == nameof(MainWindowLineSettings.Children)) ||
+            (sender is ComponentSettings &&
+             (e.PropertyName == nameof(ComponentSettings.Settings) || e.PropertyName == nameof(ComponentSettings.Children)));
+        if (isStructuralChange)
+            RebuildComponentUsageSubscriptions();
+    }
+
+    private void ComponentUsage_OnCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        RebuildComponentUsageSubscriptions();
+    }
+
+    private void RebuildComponentUsageSubscriptions()
+    {
+        ClearComponentUsageObservers();
+
+        var profile = ViewModel.ComponentsService.CurrentComponents;
+        if (profile is not null)
+        {
+            TrackUsageProperty(profile);
+            var lines = profile.Lines;
+            if (lines is not null)
+            {
+                TrackUsageCollection(lines);
+                var visited = new HashSet<ComponentSettings>();
+                foreach (var line in lines)
+                {
+                    if (line is null)
+                        continue;
+
+                    TrackUsageProperty(line);
+                    TrackUsageCollection(line.Children);
+                    if (line.Children is not { } children)
+                        continue;
+
+                    foreach (var component in children)
+                        TrackUsageComponent(component, visited);
+                }
+            }
+        }
+
+        ViewModel.RefreshComponentUsageSummary();
+    }
+
+    private void TrackUsageComponent(ComponentSettings? component, HashSet<ComponentSettings> visited)
+    {
+        if (component is null || !visited.Add(component))
+            return;
+
+        TrackUsageProperty(component);
+        if (component.Children is not { } children)
+            return;
+
+        TrackUsageCollection(children);
+        foreach (var child in children)
+            TrackUsageComponent(child, visited);
+    }
+
+    private void TrackUsageProperty(INotifyPropertyChanged property)
+    {
+        if (!_observedUsageProperties.Add(property))
+            return;
+
+        property.PropertyChanged += ComponentUsage_OnPropertyChanged;
+    }
+
+    private void TrackUsageCollection(INotifyCollectionChanged? collection)
+    {
+        if (collection is null || !_observedUsageCollections.Add(collection))
+            return;
+
+        collection.CollectionChanged += ComponentUsage_OnCollectionChanged;
+    }
+
+    private void ClearComponentUsageObservers()
+    {
+        foreach (var collection in _observedUsageCollections)
+            collection.CollectionChanged -= ComponentUsage_OnCollectionChanged;
+        _observedUsageCollections.Clear();
+        foreach (var property in _observedUsageProperties)
+            property.PropertyChanged -= ComponentUsage_OnPropertyChanged;
+        _observedUsageProperties.Clear();
     }
     
     private void ButtonRefresh_OnClick(object sender, RoutedEventArgs e)

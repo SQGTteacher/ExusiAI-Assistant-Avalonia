@@ -26,21 +26,15 @@ public partial class WindowSettingsPage : SettingsPageBase
 {
     public WindowSettingsViewModel ViewModel { get; } = IAppHost.GetService<WindowSettingsViewModel>();
 
+    private DispatcherTimer? _taskbarTimer;
+    private bool _settingsSubscribed;
+
     public WindowSettingsPage()
     {
         InitializeComponent();
         DataContext = this;
-        
-        var taskbarTimer = new DispatcherTimer
-        {
-            Interval = TimeSpan.FromSeconds(1)
-        };
-        taskbarTimer.Tick += TaskbarTimer_Tick;
-        taskbarTimer.Start();
-        TaskbarTimer_Tick();
-        ViewModel.SettingsService.Settings.PropertyChanged += SettingsOnPropertyChanged;
         ViewModel.Screens = new ObservableCollection<Screen>(AppBase.Current.MainWindow!.Screens.All);
-    }   
+    }
 
     private void SettingsOnPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
@@ -69,11 +63,34 @@ public partial class WindowSettingsPage : SettingsPageBase
 
     private void OnLoaded(object? sender, RoutedEventArgs e)
     {
-        
+        if (!_settingsSubscribed)
+        {
+            ViewModel.SettingsService.Settings.PropertyChanged += SettingsOnPropertyChanged;
+            _settingsSubscribed = true;
+        }
+
+        _taskbarTimer ??= CreateTaskbarTimer();
+        TaskbarTimer_Tick();
+        _taskbarTimer.Start();
+    }
+
+    private DispatcherTimer CreateTaskbarTimer()
+    {
+        var timer = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromSeconds(1)
+        };
+        timer.Tick += TaskbarTimer_Tick;
+        return timer;
     }
 
     private void Control_OnUnloaded(object? sender, RoutedEventArgs e)
     {
-        ViewModel.SettingsService.Settings.PropertyChanged -= SettingsOnPropertyChanged;
+        _taskbarTimer?.Stop();
+        if (_settingsSubscribed)
+        {
+            ViewModel.SettingsService.Settings.PropertyChanged -= SettingsOnPropertyChanged;
+            _settingsSubscribed = false;
+        }
     }
 }

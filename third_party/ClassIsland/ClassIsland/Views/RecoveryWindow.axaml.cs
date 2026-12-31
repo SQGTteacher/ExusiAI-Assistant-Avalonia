@@ -1,5 +1,6 @@
 using System;
 using System.Windows; 
+using System.Threading.Tasks;
 using Avalonia.Interactivity;
 using ClassIsland.Core;
 using ClassIsland.Core.Controls;
@@ -27,8 +28,13 @@ public partial class RecoveryWindow : MyWindow
         DataContext = this;
     }
 
-    private void RecoveryWindow_OnClosed(object? sender, EventArgs e)
+    private async void RecoveryWindow_OnClosed(object? sender, EventArgs e)
     {
+        if (AppBase.Current is App app && app.EmbeddedOptions is not null)
+        {
+            await app.ResumeEmbeddedAfterRecoveryAsync();
+            return;
+        }
         AppBase.Current.Stop();
     }
 

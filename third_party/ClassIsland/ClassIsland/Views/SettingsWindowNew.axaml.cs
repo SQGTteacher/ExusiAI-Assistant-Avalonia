@@ -16,6 +16,7 @@ using ClassIsland.Core.Attributes;
 using ClassIsland.Core.Enums.SettingsWindow;
 using ClassIsland.Core.Services.Registry;
 using ClassIsland.Shared;
+using ClassIsland.Shared.Enums;
 using ClassIsland.ViewModels;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -29,6 +30,8 @@ using ClassIsland.Core.Enums;
 using ClassIsland.Core.Models.SettingsWindow;
 using ClassIsland.Helpers;
 using System.Transactions;
+using System.Security.Cryptography;
+using System.Text;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Data.Converters;
@@ -89,6 +92,11 @@ public partial class SettingsWindowNew : MyWindow, INavigationPageFactory
     private bool _isFirstNavigated = false;
 
     private readonly Dictionary<string, SettingsPageBase?> _cachedPages = new();
+
+    private readonly SettingsAccessGate _settingsAccessGate;
+    private long _settingsAccessIntent;
+    private long _settingsContentEpoch;
+    private long _activeNavigationContentEpoch = -1;
     
     public static readonly FuncValueConverter<object?, double> ControlToWidthConverter = new(x =>
     {
@@ -108,6 +116,12 @@ public partial class SettingsWindowNew : MyWindow, INavigationPageFactory
         Logger = logger;
         DataContext = this;
         ManagementService = managementService;
+        _settingsAccessGate = new SettingsAccessGate(CreateSettingsAuthorizationContext,
+            ManagementService.AuthorizeByLevel, Logger);
+        if (ManagementService is global::ClassIsland.Services.Management.ManagementService liveManagement)
+        {
+            liveManagement.AuthorizationConfigChanged += OnManagementAuthorizationConfigChanged;
+        }
         ComponentsService = componentsService;
         TutorialService = tutorialService;
         DiagnosticService = diagnosticService;
@@ -333,10 +347,19 @@ public partial class SettingsWindowNew : MyWindow, INavigationPageFactory
     {
     }
 
-    private async Task CoreNavigate(SettingsPageInfo? info, Uri? uri = null)
+    private async Task CoreNavigate(SettingsPageInfo? info, Uri? uri = null, bool trackIntent = true)
     {
         Logger.LogTrace("pre-开始导航");
-        if (info == null || Equals(info, ViewModel.SelectedPageInfo))
+        if (info == null)
+        {
+            return;
+        }
+        var intent = trackIntent ? BeginSettingsAccessIntent() : Volatile.Read(ref _settingsAccessIntent);
+        if (!await _settingsAccessGate.EnsureAuthorizedAsync() || !IsCurrentSettingsAccessIntent(intent))
+        {
+            return;
+        }
+        if (Equals(info, ViewModel.SelectedPageInfo))
         {
             return;
         }
@@ -357,12 +380,17 @@ public partial class SettingsWindowNew : MyWindow, INavigationPageFactory
 
         if (ViewModel.IsNavigating)
         {
-            return;
+            // 旧行为占位：仍无条件拒绝；只有撤权代次变化后才可识别并回收失效忙态。
+            if (!CanStartNavigationWhileBusy(Volatile.Read(ref _settingsContentEpoch), Volatile.Read(ref _activeNavigationContentEpoch)))
+                return;
+            ViewModel.IsNavigating = false;
         }
         Logger.LogTrace("开始导航");
         ViewModel.FrameContent = null;
         ViewModel.IsPopupOpen = false;
         ViewModel.IsNavigating = true;
+        var navigationContentEpoch = Volatile.Read(ref _settingsContentEpoch);
+        Volatile.Write(ref _activeNavigationContentEpoch, navigationContentEpoch);
         try
         {
             SelectNavigationItem(info);
@@ -374,6 +402,12 @@ public partial class SettingsWindowNew : MyWindow, INavigationPageFactory
             if (SettingsService.Settings.ShowEchoCaveWhenSettingsPageLoading)
             {
                 await UpdateEchoCaveAsync();
+                if (!CanResumeAuthorizedNavigation(navigationContentEpoch, Volatile.Read(ref _settingsContentEpoch)))
+                {
+                    if (ShouldReleaseNavigationBusy(navigationContentEpoch, Volatile.Read(ref _activeNavigationContentEpoch)))
+                        ViewModel.IsNavigating = false;
+                    return;
+                }
             }
             
             HangService.AssumeHang();
@@ -400,7 +434,14 @@ public partial class SettingsWindowNew : MyWindow, INavigationPageFactory
             Logger.LogError(ex, "无法完成设置页面导航 {}", info.Id);
             spanLoadPhase1.Finish(ex, SpanStatus.InternalError);
             transaction.Finish(SpanStatus.InternalError);
-            ViewModel.IsNavigating = false;
+            if (ShouldClearNavigationBusyAfterFailure(navigationContentEpoch, Volatile.Read(ref _activeNavigationContentEpoch)))
+                ViewModel.IsNavigating = false;
+            if (!CanResumeAuthorizedNavigation(navigationContentEpoch, Volatile.Read(ref _settingsContentEpoch)))
+            {
+                if (ShouldReleaseNavigationBusy(navigationContentEpoch, Volatile.Read(ref _activeNavigationContentEpoch)))
+                    ViewModel.IsNavigating = false;
+                return;
+            }
             if (info.Id != ErrorPageId)
             {
                 await CoreNavigate(SettingsWindowRegistryService.Registered.First(x => x.Id == ErrorPageId),
@@ -455,14 +496,179 @@ public partial class SettingsWindowNew : MyWindow, INavigationPageFactory
         NavigationFrame.GoBack();
     }
 
+    /// <summary>
+    /// 由嵌入宿主在设置内容移入宿主页时设置。此时独立窗口只剩占位内容，
+    /// 导航请求必须转交宿主，不能在空白窗口上 Show()；为 null 时保持上游独立行为。
+    /// </summary>
+    /// <summary>授权判断只使用不可逆摘要作为内存指纹；凭据原文不写日志、不进入指纹字段。</summary>
+    private SettingsAuthorizationContext CreateSettingsAuthorizationContext()
+    {
+        var policy = ManagementService.Policy;
+        var credential = ManagementService.CredentialConfig;
+        var credentialDigest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+            (credential.UserCredential ?? string.Empty) + "\u001f" + (credential.AdminCredential ?? string.Empty))));
+        var policyState = policy is null ? string.Empty : string.Join(",",
+            policy.DisableProfileClassPlanEditing, policy.DisableProfileTimeLayoutEditing,
+            policy.DisableProfileSubjectsEditing, policy.DisableProfileEditing,
+            policy.DisableSettingsEditing, policy.DisableSplashCustomize,
+            policy.DisableDebugMenu, policy.AllowExitManagement, policy.DisableEasterEggs);
+        var raw = string.Join("\u001f", ManagementService.IsManagementEnabled, policyState,
+            (int)credential.EditSettingsAuthorizeLevel, credentialDigest);
+        var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(raw)));
+        return new SettingsAuthorizationContext(policy?.DisableSettingsEditing == true,
+            credential.EditSettingsAuthorizeLevel, fingerprint);
+    }
+
+    private void OnManagementAuthorizationConfigChanged(object? sender, EventArgs e)
+    {
+        // 策略变化也属于一次新的失效意图；不能在旧页面的迟到回调里撤掉随后重新验证的新授权。
+        InvalidateSettingsAuthorization();
+    }
+
+    /// <summary>供嵌入宿主在本页离开、会话停止/重建时调用，使旧授权与延迟导航一起失效。</summary>
+    public void InvalidateSettingsAuthorization()
+    {
+        Interlocked.Increment(ref _settingsContentEpoch);
+        var intent = Interlocked.Increment(ref _settingsAccessIntent);
+        _settingsAccessGate.Invalidate();
+        void RevokeIfStillCurrent()
+        {
+            if (!IsCurrentSettingsAccessIntent(intent)) return;
+            _settingsAccessGate.Invalidate();
+            ClearAuthorizedContent();
+        }
+        if (Dispatcher.UIThread.CheckAccess())
+            RevokeIfStillCurrent();
+        else
+            Dispatcher.UIThread.Post(RevokeIfStillCurrent);
+    }
+
+    /// <summary>立即撤下可编辑页/抽屉/弹框；重新进入时必须再次经过统一授权。</summary>
+    public void RevokeSettingsAuthorization()
+    {
+        Interlocked.Increment(ref _settingsContentEpoch);
+        Interlocked.Increment(ref _settingsAccessIntent);
+        _settingsAccessGate.Invalidate();
+        ClearAuthorizedContent();
+    }
+
+    private void ClearAuthorizedContent()
+    {
+        ViewModel.IsNavigating = false;
+        ViewModel.IsDrawerOpen = false;
+        ViewModel.DrawerContent = null;
+        ViewModel.IsPopupOpen = false;
+        ViewModel.IsRequestedRestart = false;
+        ViewModel.SelectedPageInfo = null;
+        ViewModel.FrameContent = new TextBlock
+        {
+            Text = "设置编辑授权已失效或管理策略已变化。请重新进入此页并完成管理员验证。",
+            Margin = new global::Avalonia.Thickness(28),
+            FontSize = 16,
+            TextWrapping = TextWrapping.Wrap,
+        };
+        NavigationFrame.BackStack.Clear();
+        NavigationFrame.Content = ViewModel.FrameContent;
+    }
+
+    // 等待挂起期间若发生隐藏/离开/撤权/重建，旧调整不能再挂页、清历史或进入错误页回退。
+    internal static bool CanResumeAuthorizedNavigation(long capturedContentEpoch, long currentContentEpoch)
+        => capturedContentEpoch == currentContentEpoch;
+
+    // 旧导航被撤权后若仍持有活动忙态，必须释放；若已有新导航接管忙态，旧续作不能清掉它。
+    internal static bool ShouldReleaseNavigationBusy(long capturedContentEpoch, long activeContentEpoch)
+        => capturedContentEpoch == activeContentEpoch;
+
+    // 异常收尾只能清除自己仍持有的忙态；新导航接管后，旧失败不得清掉新忙态。
+    internal static bool ShouldClearNavigationBusyAfterFailure(long capturedContentEpoch, long activeContentEpoch) => capturedContentEpoch == activeContentEpoch;
+
+    // 同代忙态仍拒绝重入；只有已被撤权换代且旧收尾被跳过/尚未释放的忙态可由新导航回收。
+    internal static bool CanStartNavigationWhileBusy(long currentContentEpoch, long activeContentEpoch)
+        => currentContentEpoch != activeContentEpoch;
+
+    private long BeginSettingsAccessIntent() => Interlocked.Increment(ref _settingsAccessIntent);
+
+    private bool IsCurrentSettingsAccessIntent(long intent) => intent == Volatile.Read(ref _settingsAccessIntent);
+
+    /// <summary>嵌入宿主直接挂载前必须调用的同一个可等待授权入口。</summary>
+    public Task<bool> EnsureSettingsAuthorizedAsync() => EnsureSettingsAuthorizedAsync(CancellationToken.None);
+
+    /// <summary>宿主可取消自己的授权等待；共享凭据验证不随此令牌取消，仍由授权门按代次决定是否授予。</summary>
+    public async Task<bool> EnsureSettingsAuthorizedAsync(CancellationToken cancellationToken)
+    {
+        // 重新进入/重新验证就是新的挂载意图；此前隐藏动作投递的撤权回调不能清掉这次新内容。
+        var intent = BeginSettingsAccessIntent();
+        return await _settingsAccessGate.EnsureAuthorizedAsync(cancellationToken).ConfigureAwait(true)
+               && IsCurrentSettingsAccessIntent(intent);
+    }
+
+    private SettingsAccessGate SettingsAccessGateForThisWindow => _settingsAccessGate;
+
+    public Func<string?, Uri?, Task>? EmbeddedNavigationHandler { get; set; }
+
+    /// <summary>嵌入宿主的主窗口，用于把设置弹窗挂到可见的宿主窗口上。</summary>
+    public TopLevel? EmbeddedHostTopLevel { get; set; }
+
+    // 独立运行时仍是原来的 this（Window 重载）；嵌入时才是宿主窗口。
+    private Window DialogWindow => EmbeddedHostTopLevel as Window ?? this;
+
     public async void Open()
     {
-        if (!IsOpened)
+        try
         {
-            if (!await ManagementService.AuthorizeByLevel(ManagementService.CredentialConfig.EditSettingsAuthorizeLevel))
+            await OpenAuthorizedAsync(null, null);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "无法打开设置窗口。");
+        }
+    }
+
+    public async void Open(string key, Uri? uri = null)
+    {
+        try
+        {
+            await OpenAuthorizedAsync(key, uri);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "无法打开设置页 {Key}。", key);
+        }
+    }
+
+    private async Task OpenAuthorizedAsync(string? key, Uri? uri)
+    {
+        var intent = BeginSettingsAccessIntent();
+        if (!await _settingsAccessGate.EnsureAuthorizedAsync() || !IsCurrentSettingsAccessIntent(intent))
+        {
+            return;
+        }
+
+        if (EmbeddedNavigationHandler is not null)
+        {
+            if (key is not null)
+            {
+                LaunchSettingsPage = key;
+            }
+            await EmbeddedNavigationHandler(key, uri);
+            return;
+        }
+
+        var page = key is null
+            ? null
+            : SettingsWindowRegistryService.Registered.FirstOrDefault(x => x.Id == key) ?? ViewModel.SelectedPageInfo;
+        if (key is not null && page is not null)
+        {
+            LaunchSettingsPage = key;
+            await CoreNavigate(page, uri, trackIntent: false);
+            if (!IsCurrentSettingsAccessIntent(intent))
             {
                 return;
             }
+        }
+
+        if (!IsOpened)
+        {
             SentrySdk.Metrics.EmitCounter("views.SettingsWindow.open", 1);
             IsOpened = true;
             Show();
@@ -475,16 +681,13 @@ public partial class SettingsWindowNew : MyWindow, INavigationPageFactory
             }
 
             Activate();
+            if (ViewModel.SelectedPageInfo is null)
+            {
+                var restore = SettingsWindowRegistryService.Registered.FirstOrDefault(x => x.Id == LaunchSettingsPage);
+                await CoreNavigate(restore, null, trackIntent: false);
+            }
         }
         TutorialService.PushToNextSentence("classisland.getStarted.welcome/systems");
-    }
-
-    public async void Open(string key, Uri? uri = null)
-    {
-        var page = SettingsWindowRegistryService.Registered.FirstOrDefault(x => x.Id == key) ?? ViewModel.SelectedPageInfo;
-        LaunchSettingsPage = key;
-        await CoreNavigate(page, uri);
-        Open();
     }
 
     /// <summary>
@@ -492,15 +695,39 @@ public partial class SettingsWindowNew : MyWindow, INavigationPageFactory
     /// </summary>
     public Task NavigateTo(SettingsPageInfo? info, Uri? uri = null) => CoreNavigate(info, uri);
 
-    public void OpenUri(Uri uri)
+    /// <summary>所有菜单特权命令共用的重新授权检查；关闭/拒绝不改变原可见状态。</summary>
+    private async Task<bool> EnsureCommandAuthorizedAsync()
     {
-        if (uri.Segments.Length > 2)
+        try
         {
-            var uriSegment = uri.Segments[2].EndsWith('/') ? uri.Segments[2][..^1] : uri.Segments[2];
-            Open(uriSegment, uri);
+            var intent = BeginSettingsAccessIntent();
+            return await _settingsAccessGate.EnsureAuthorizedAsync() && IsCurrentSettingsAccessIntent(intent);
         }
-        else if (uri.Segments.Length == 2)
-            Open();
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "设置命令授权检查失败。");
+            return false;
+        }
+    }
+
+    public async void OpenUri(Uri uri)
+    {
+        try
+        {
+            if (uri.Segments.Length > 2)
+            {
+                var uriSegment = uri.Segments[2].EndsWith('/') ? uri.Segments[2][..^1] : uri.Segments[2];
+                await OpenAuthorizedAsync(uriSegment, uri);
+            }
+            else if (uri.Segments.Length == 2)
+            {
+                await OpenAuthorizedAsync(null, null);
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "无法打开 ClassIsland 设置 URI {Uri}。", uri);
+        }
     }
 
     private void SettingsWindowNew_OnClosing(object? sender, WindowClosingEventArgs e)
@@ -524,8 +751,36 @@ public partial class SettingsWindowNew : MyWindow, INavigationPageFactory
 
     private void CommandBindingOpenDrawer_OnExecuted(object sender, ExecutedRoutedEventArgs e)
     {
-        ViewModel.DrawerContent = e.Parameter;
-        ViewModel.IsDrawerOpen = true;
+        RequestOpenDrawer(e.Parameter);
+    }
+
+    /// <summary>供独立窗口命令和嵌入宿主的转接绑定共用的授权抽屉入口。</summary>
+    public void RequestOpenDrawer(object? content)
+    {
+        _ = OpenDrawerAuthorizedAsync(() => content);
+    }
+
+    private async Task OpenDrawerAuthorizedAsync(Func<object?> contentProvider)
+    {
+        try
+        {
+            var intent = BeginSettingsAccessIntent();
+            if (!await _settingsAccessGate.EnsureAuthorizedAsync() || !IsCurrentSettingsAccessIntent(intent))
+            {
+                return;
+            }
+            var content = contentProvider();
+            if (!IsCurrentSettingsAccessIntent(intent))
+            {
+                return;
+            }
+            ViewModel.DrawerContent = content;
+            ViewModel.IsDrawerOpen = true;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "无法打开设置抽屉。");
+        }
     }
 
     private void CommandBindingCloseDrawer_OnExecuted(object sender, ExecutedRoutedEventArgs e)
@@ -535,14 +790,23 @@ public partial class SettingsWindowNew : MyWindow, INavigationPageFactory
 
     private void ButtonRestartApp_OnClick(object sender, RoutedEventArgs e)
     {
-        ShowRestartDialog();
+        RequestRestart();
     }
     bool IsShowingRestartDialog = false;
-    private async void ShowRestartDialog()
+
+    // 确认框可跨撤权/新挂载存活。主按钮只对发起本次确认的同一意图与仍有效的授权快照生效，不能借用之后的新授权。
+    internal static bool CanApplyConfirmedRestart(bool primaryConfirmed, long capturedIntent, long currentIntent, bool authorizationStillValid)
+        => primaryConfirmed && capturedIntent == currentIntent && authorizationStillValid;
+
+    private async void ShowRestartDialog(long capturedIntent)
     {
-        if (!IsShowingRestartDialog)
+        if (IsShowingRestartDialog)
         {
-            IsShowingRestartDialog = true;
+            return;
+        }
+        IsShowingRestartDialog = true;
+        try
+        {
             var r = await new ContentDialog()
             {
                 Title = "需要重启",
@@ -550,18 +814,49 @@ public partial class SettingsWindowNew : MyWindow, INavigationPageFactory
                 PrimaryButtonText = "重启",
                 CloseButtonText = "取消",
                 DefaultButton = ContentDialogButton.Primary,
-            }.ShowAsync(this);
-            IsShowingRestartDialog = false;
-            if (r != ContentDialogResult.Primary)
+            }.ShowAsync(DialogWindow);
+            if (!CanApplyConfirmedRestart(r == ContentDialogResult.Primary, capturedIntent,
+                    Volatile.Read(ref _settingsAccessIntent), _settingsAccessGate.IsAuthorizedForCurrentContext()))
                 return;
             AppBase.Current.Restart();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "无法显示重启确认。");
+        }
+        finally
+        {
+            IsShowingRestartDialog = false;
         }
     }
 
     private void CommandBindingRestartApp_OnExecuted(object sender, ExecutedRoutedEventArgs e)
     {
-        ViewModel.IsRequestedRestart = true;
-        ShowRestartDialog();
+        RequestRestart();
+    }
+
+    /// <summary>宿主转发 SettingsPageBase.RequestRestartCommand 时使用，与窗口内入口同一条流程。</summary>
+    public void RequestRestart()
+    {
+        _ = RequestRestartAuthorizedAsync();
+    }
+
+    private async Task RequestRestartAuthorizedAsync()
+    {
+        try
+        {
+            var intent = BeginSettingsAccessIntent();
+            if (!await _settingsAccessGate.EnsureAuthorizedAsync() || !IsCurrentSettingsAccessIntent(intent))
+            {
+                return;
+            }
+            ViewModel.IsRequestedRestart = true;
+            ShowRestartDialog(intent);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "无法发起重启请求。");
+        }
     }
 
     private void PopupButtonBase_OnClick(object sender, RoutedEventArgs e)
@@ -569,20 +864,15 @@ public partial class SettingsWindowNew : MyWindow, INavigationPageFactory
         ViewModel.IsPopupOpen = false;
     }
 
-    private void OpenDrawer(string key)
-    {
-        ViewModel.DrawerContent = this.FindResource(key);
-        ViewModel.IsDrawerOpen = true;
-    }
-
     private void MenuItemExperimentalSettings_OnClick(object sender, RoutedEventArgs e)
     {
         ViewModel.IsPopupOpen = false;
-        OpenDrawer("ExperimentalSettings");
+        _ = OpenDrawerAuthorizedAsync(() => this.FindResource("ExperimentalSettings"));
     }
 
     private async void MenuItemExitManagement_OnClick(object sender, RoutedEventArgs e)
     {
+        if (!await EnsureCommandAuthorizedAsync()) return;
         try
         {
             await ManagementService.ExitManagementAsync();
@@ -590,17 +880,19 @@ public partial class SettingsWindowNew : MyWindow, INavigationPageFactory
         catch (Exception ex)
         {
             Logger.LogError(ex, "无法退出管理。");
-            _ = CommonTaskDialogs.ShowDialog("无法退出管理", $"无法退出管理：{ex.Message}", this);
+            _ = CommonTaskDialogs.ShowDialog("无法退出管理", $"无法退出管理：{ex.Message}", DialogWindow);
         }
     }
 
-    private void MenuItemAppLogs_OnClick(object sender, RoutedEventArgs e)
+    private async void MenuItemAppLogs_OnClick(object sender, RoutedEventArgs e)
     {
+        if (!await EnsureCommandAuthorizedAsync()) return;
         App.GetService<AppLogsWindow>().Open();
     }
 
     private async void MenuItemExportDiagnosticInfo_OnClick(object sender, RoutedEventArgs e)
     {
+        if (!await EnsureCommandAuthorizedAsync()) return;
         var message = new ToastMessage()
         {
             Message = "正在导出诊断信息…",
@@ -613,7 +905,7 @@ public partial class SettingsWindowNew : MyWindow, INavigationPageFactory
             {
                 Header = "导出诊断信息",
                 Content = "您正在导出应用的诊断数据。导出的诊断数据将包含应用 30 天内产生的日志、系统及环境信息、应用设置、当前加载的档案、所使用的插件（如有）和集控设置（如有），可能包含敏感信息，请在导出后注意检查。",
-                XamlRoot = this,
+                XamlRoot = DialogWindow,
                 Buttons =
                 {
                     new TaskDialogButton("取消", false),
@@ -642,7 +934,7 @@ public partial class SettingsWindowNew : MyWindow, INavigationPageFactory
                         Patterns = ["*.zip"]
                     }
                 ]
-            }, this);
+            }, DialogWindow);
             PopupHelper.RestoreAllPopups();
             if (file == null)
             {
@@ -662,28 +954,33 @@ public partial class SettingsWindowNew : MyWindow, INavigationPageFactory
         }
     }
 
-    private void MenuItemOpenLogFolder_OnClick(object sender, RoutedEventArgs e)
+    private async void MenuItemOpenLogFolder_OnClick(object sender, RoutedEventArgs e)
     {
+        if (!await EnsureCommandAuthorizedAsync()) return;
         ClassIsland.Helpers.ShellFolderHelper.OpenDirectory(CommonDirectories.AppLogFolderPath);
     }
 
-    private void MenuItemOpenAppFolder_OnClick(object sender, RoutedEventArgs e)
+    private async void MenuItemOpenAppFolder_OnClick(object sender, RoutedEventArgs e)
     {
+        if (!await EnsureCommandAuthorizedAsync()) return;
         ClassIsland.Helpers.ShellFolderHelper.OpenDirectory(AppContext.BaseDirectory);
     }
 
-    private void MenuItemDebugWindowRule_OnClick(object sender, RoutedEventArgs e)
+    private async void MenuItemDebugWindowRule_OnClick(object sender, RoutedEventArgs e)
     {
+        if (!await EnsureCommandAuthorizedAsync()) return;
         IAppHost.GetService<WindowRuleDebugWindow>().Show();
     }
 
-    private void MenuItemOpenDataFolder_OnClick(object sender, RoutedEventArgs e)
+    private async void MenuItemOpenDataFolder_OnClick(object sender, RoutedEventArgs e)
     {
+        if (!await EnsureCommandAuthorizedAsync()) return;
         ClassIsland.Helpers.ShellFolderHelper.OpenDirectory(CommonDirectories.AppRootFolderPath);
     }
 
     private async void MenuItemAddDesktopShortcut_OnClick(object? sender, RoutedEventArgs e)
     {
+        if (!await EnsureCommandAuthorizedAsync()) return;
         try
         {
             await ShortcutHelpers.CreateDesktopShortcutAsync();
@@ -697,6 +994,7 @@ public partial class SettingsWindowNew : MyWindow, INavigationPageFactory
 
     private async void MenuItemAddStartMenuShortcut_OnClick(object? sender, RoutedEventArgs e)
     {
+        if (!await EnsureCommandAuthorizedAsync()) return;
         try
         {
             await ShortcutHelpers.CreateStartMenuShortcutAsync();
@@ -710,13 +1008,14 @@ public partial class SettingsWindowNew : MyWindow, INavigationPageFactory
 
     private async void MenuItemAddClassSwapShortcut_OnClick(object sender, RoutedEventArgs e)
     {
+        if (!await EnsureCommandAuthorizedAsync()) return;
         if (!PlatformServices.DesktopService.IsUrlSchemeRegistered)
         {
             var urlDialogResult = await new TaskDialog()
             {
                 Header = "创建快捷换课快捷方式",
                 Content = "快捷换课快捷方式需要启用【注册 Url 协议】选项才能工作。您要启用它吗？",
-                XamlRoot = this,
+                XamlRoot = DialogWindow,
                 Buttons =
                 {
                     new TaskDialogButton("取消", false),
@@ -746,7 +1045,7 @@ public partial class SettingsWindowNew : MyWindow, INavigationPageFactory
                     Patterns = ["*.url"]
                 }
             ]
-        }, this);
+        }, DialogWindow);
         PopupHelper.RestoreAllPopups();
         if (file == null)
         {
@@ -767,6 +1066,7 @@ public partial class SettingsWindowNew : MyWindow, INavigationPageFactory
 
     private async void MenuItemRestartToRecovery_OnClick(object sender, RoutedEventArgs e)
     {
+        if (!await EnsureCommandAuthorizedAsync()) return;
         if (!await ManagementService.AuthorizeByLevel(ManagementService.CredentialConfig.ExitApplicationAuthorizeLevel))
         {
             return;
@@ -818,20 +1118,23 @@ public partial class SettingsWindowNew : MyWindow, INavigationPageFactory
         NavigationView.IsPaneOpen = !NavigationView.IsPaneOpen;
     }
 
-    private void MenuItemDataTransfer_OnClick(object? sender, RoutedEventArgs e)
+    private async void MenuItemDataTransfer_OnClick(object? sender, RoutedEventArgs e)
     {
-        IAppHost.GetService<DataTransferWindow>().ShowDialog(this);
+        if (!await EnsureCommandAuthorizedAsync()) return;
+        await IAppHost.GetService<DataTransferWindow>().ShowDialog(DialogWindow);
     }
 
-    private void MenuItemOpenManagementSettingsPage_OnClick(object? sender, RoutedEventArgs e)
+    private async void MenuItemOpenManagementSettingsPage_OnClick(object? sender, RoutedEventArgs e)
     {
+        if (!await EnsureCommandAuthorizedAsync()) return;
         IAppHost.GetService<IUriNavigationService>().NavigateWrapped(new Uri("classisland://app/settings/management?ci_keepHistory=true"));
     }
 
-    private void MenuItemJoinManagement_OnClick(object? sender, RoutedEventArgs e)
+    private async void MenuItemJoinManagement_OnClick(object? sender, RoutedEventArgs e)
     {
+        if (!await EnsureCommandAuthorizedAsync()) return;
         var dialog = new JoinManagementDialog();
-        dialog.ShowDialog((TopLevel.GetTopLevel(this) as Window)!);
+        await dialog.ShowDialog(DialogWindow);
     }
 
     private void BackButton_OnClick(object? sender, RoutedEventArgs e)

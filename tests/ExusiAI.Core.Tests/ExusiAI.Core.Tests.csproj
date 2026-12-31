@@ -22,5 +22,6 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\ExusiAI.Core\ExusiAI.Core.csproj" />
     <ProjectReference Include="..\..\src\ExusiAI.Extension.Abstractions\ExusiAI.Extension.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src\ExusiAI.Infrastructure\ExusiAI.Infrastructure.csproj" />
   </ItemGroup>
 </Project>

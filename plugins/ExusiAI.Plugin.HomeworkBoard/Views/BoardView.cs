@@ -11,13 +11,14 @@ using ExusiAI.Plugin.HomeworkBoard.Models;
 namespace ExusiAI.Plugin.HomeworkBoard.Views;
 
 /// <summary>
-/// 全屏看板视图：按「科目 | 日期」表头 + 左灰右白表格渲染当日作业，
-/// 与教室原有 PPT 表格保持同一视觉语言。只在尺寸或数据变化时重建一次控件树，
-/// 展示期间没有任何动画、位图或 WebView，保证触控一体机上的流畅度。
+/// 全屏看板视图：按真实 TextLayout 测量生成页，再逐页渲染。
+/// 屏幕与导出共用同一个 BoardView（离屏实例），展示期间没有动画、位图或 WebView。
+/// 继承 Decorator 而不是 UserControl：UserControl 的内容要靠 ControlTemplate 呈现，
+/// 未挂到可视树（离屏导出）时模板不会创建，RenderTargetBitmap 只会得到全透明空白图。
 /// </summary>
-internal sealed class BoardView : UserControl
+internal sealed class BoardView : Decorator
 {
-    private static readonly FontFamily BoardFont = new("Microsoft YaHei UI");
+    private static readonly FontFamily BoardFont = BoardTypography.FontFamily;
     private static readonly Color HeaderBlue = Color.Parse("#1F4E79");
     private static readonly Color LabelGray = Color.Parse("#D9D9D9");
     private static readonly Color CellWhite = Color.Parse("#FFFFFF");
@@ -29,10 +30,9 @@ internal sealed class BoardView : UserControl
 
     private static readonly IBrush GridBrush = new SolidColorBrush(GridLine);
 
-    /// <summary>表格线宽（像素）。</summary>
-    private const double TableLine = 0.8;
-
-    private readonly HomeworkBoardSession session;
+    private readonly HomeworkBoardSession? session;
+    private BoardPresentationSnapshot? exportSnapshot;
+    private readonly AvaloniaBoardTextMeasurer textMeasurer = new();
     private readonly Grid root;
     private readonly Grid content;
     private readonly Grid header;
@@ -40,6 +40,8 @@ internal sealed class BoardView : UserControl
     private readonly Border headerRight;
     private readonly TextBlock subjectTitle;
     private readonly TextBlock dateText;
+    private readonly Grid footer;
+    private readonly TextBlock pageText;
     private readonly Border exitButton;
     private readonly TextBlock exitHint;
     private readonly DispatcherTimer exitTimer;
@@ -48,16 +50,28 @@ internal sealed class BoardView : UserControl
     private DateOnly lastDate;
     private bool lastHeader;
     private bool detached;
+    private bool exportMode;
+    private int pageIndex;
     /// <summary>隐藏期间错过了内容变化：重新可见时必须强制重建，不能只走尺寸/日期缓存。</summary>
     private bool stale;
 
-    // 滑动切日期：只记录起点与 pointer，抬手时再判定，不改变按下滑动阈值之前的任何状态。
+    // 滑动翻页：只记录起点与 pointer，抬手时再判定。
     private IPointer? swipePointer;
     private Point swipeStart;
 
-    public BoardView(HomeworkBoardSession session)
+    public BoardView(HomeworkBoardSession session) : this(session, null)
     {
-        this.session = session ?? throw new ArgumentNullException(nameof(session));
+    }
+
+    /// <summary>导出实例固定使用冻结输入，不订阅实时会话。</summary>
+    internal BoardView(BoardPresentationSnapshot snapshot) : this(null, snapshot ?? throw new ArgumentNullException(nameof(snapshot)))
+    {
+    }
+
+    private BoardView(HomeworkBoardSession? session, BoardPresentationSnapshot? snapshot)
+    {
+        this.session = session;
+        exportSnapshot = snapshot;
 
         subjectTitle = new TextBlock
         {
@@ -84,7 +98,7 @@ internal sealed class BoardView : UserControl
         {
             Background = new SolidColorBrush(HeaderBlue),
             BorderBrush = GridBrush,
-            BorderThickness = new Thickness(0, 0, 0, TableLine),
+            BorderThickness = new Thickness(0, 0, 0, 0.8),
             Child = subjectTitle,
         };
 
@@ -92,7 +106,7 @@ internal sealed class BoardView : UserControl
         {
             Background = new SolidColorBrush(HeaderBlue),
             BorderBrush = GridBrush,
-            BorderThickness = new Thickness(0, 0, 0, TableLine),
+            BorderThickness = new Thickness(0, 0, 0, 0.8),
             Child = dateText,
         };
 
@@ -124,8 +138,8 @@ internal sealed class BoardView : UserControl
             BorderThickness = new Thickness(2),
             BorderBrush = new SolidColorBrush(Color.Parse("#66FFFFFF")),
             HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Bottom,
-            Margin = new Thickness(0, 0, 40, 40),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 32, 0),
             Opacity = 0.92,
             Child = exitHint,
         };
@@ -133,33 +147,62 @@ internal sealed class BoardView : UserControl
         exitTimer.Tick += OnExitTimerTick;
         AttachExitGesture(exitButton);
 
+        pageText = new TextBlock
+        {
+            FontFamily = BoardFont,
+            FontSize = 22,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = new SolidColorBrush(Color.Parse("#333333")),
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(32, 0, 0, 0),
+            TextWrapping = TextWrapping.Wrap,
+        };
+
+        footer = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            Height = LayoutSolver.FooterHeight,
+        };
+        footer.Children.Add(pageText);
+        Grid.SetColumn(exitButton, 1);
+        footer.Children.Add(exitButton);
+
         root = new Grid
         {
-            RowDefinitions = new RowDefinitions("Auto,*"),
+            RowDefinitions = new RowDefinitions("Auto,*,Auto"),
             Background = new SolidColorBrush(PageBack),
         };
         root.Children.Add(header);
         Grid.SetRow(content, 1);
-        Grid.SetRow(content, 1);
         root.Children.Add(content);
-
-        // 跨两行，保证按钮真正固定在整块屏幕的右下角，而不是表头那一行里
-        Grid.SetRow(exitButton, 0);
-        Grid.SetRowSpan(exitButton, 2);
-        root.Children.Add(exitButton);
-        Content = root;
+        Grid.SetRow(footer, 2);
+        root.Children.Add(footer);
+        Child = root;
 
         SizeChanged += OnViewSizeChanged;
-        this.session.Changed += OnSessionChanged;
-        // 编辑文本/格式只走防抖写盘，写完后会话只发 SaveStateChanged；看板必须跟着刷新，
-        // 否则退出展示、编辑后再打开时 ShowCompletely 只恢复位置，看到的仍是旧内容。
-        this.session.SaveStateChanged += OnSessionChanged;
+        if (session is not null)
+        {
+            session.Changed += OnSessionChanged;
+            // 编辑文本/格式只走防抖写盘，写完后会话只发 SaveStateChanged；看板必须跟着刷新，
+            // 否则退出展示、编辑后再打开时 ShowCompletely 只恢复位置，看到的仍是旧内容。
+            session.SaveStateChanged += OnSessionChanged;
+        }
         AttachedToVisualTree += OnAttachedToTree;
         DetachedFromVisualTree += OnDetachedFromTree;
         PointerPressed += OnSwipePointerPressed;
         PointerReleased += OnSwipePointerReleased;
         PointerCaptureLost += OnSwipePointerCaptureLost;
     }
+
+    /// <summary>当前页的页数；窗口的方向键/滑动翻页由它决定走翻页还是原改日期行为。</summary>
+    internal int PageCount => plan is { IsComplete: true } ? plan.PageCount : 0;
+
+    /// <summary>当前展示页下标（从 0 起），导出与测试可读。</summary>
+    internal int PageIndex => pageIndex;
+
+    /// <summary>正文真实测量次数；切页不得重新排版。</summary>
+    internal int ContentMeasureCalls => textMeasurer.ContentMeasureCalls;
 
     private void OnViewSizeChanged(object? sender, SizeChangedEventArgs e) => Rebuild(force: false);
 
@@ -175,8 +218,6 @@ internal sealed class BoardView : UserControl
         base.OnPropertyChanged(change);
         if (change.Property == IsVisibleProperty && IsVisible)
         {
-            // 从隐藏恢复到显示：隐藏期间有内容变化（stale）时强制重建，
-            // 否则才走尺寸/日期缓存判断。
             Dispatcher.UIThread.Post(() =>
             {
                 var force = stale;
@@ -188,10 +229,7 @@ internal sealed class BoardView : UserControl
 
     private void OnDetachedFromTree(object? sender, VisualTreeAttachmentEventArgs e) => Detach();
 
-    /// <summary>
-    /// 显式断开所有外部强引用。窗口关闭时由 <see cref="HomeworkBoardWindow"/> 调用，
-    /// 不依赖视觉树 detach 是否触发，避免 session（长生命周期）反向持有整棵看板视觉树。
-    /// </summary>
+    /// <summary>显式断开所有外部强引用。窗口关闭时由 HomeworkBoardWindow 调用。</summary>
     public void Detach()
     {
         if (detached)
@@ -200,8 +238,11 @@ internal sealed class BoardView : UserControl
         }
 
         detached = true;
-        session.Changed -= OnSessionChanged;
-        session.SaveStateChanged -= OnSessionChanged;
+        if (session is not null)
+        {
+            session.Changed -= OnSessionChanged;
+            session.SaveStateChanged -= OnSessionChanged;
+        }
         SizeChanged -= OnViewSizeChanged;
         AttachedToVisualTree -= OnAttachedToTree;
         DetachedFromVisualTree -= OnDetachedFromTree;
@@ -220,8 +261,6 @@ internal sealed class BoardView : UserControl
             return;
         }
 
-        // 会话事件也可能来自后台线程（防抖写盘结束后的通知），
-        // 重建控件树必须回到 UI 线程；已在 UI 线程时直接重建，不做无条件 Post。
         if (!Dispatcher.UIThread.CheckAccess())
         {
             Dispatcher.UIThread.Post(Invalidate);
@@ -238,8 +277,6 @@ internal sealed class BoardView : UserControl
             return;
         }
 
-        // 窗口隐藏时不必重建整棵看板树，省掉无谓的布局与文本排版；
-        // 但要记下这次失效，等重新可见/重新展示时强制重建一次。
         if (!IsEffectivelyVisible)
         {
             stale = true;
@@ -257,6 +294,42 @@ internal sealed class BoardView : UserControl
         Rebuild(force: true);
     }
 
+    /// <summary>导出实例用：退出胶囊不参与离屏渲染；屏幕实例始终不受影响。</summary>
+    internal void SetExportMode(bool enabled)
+    {
+        exportMode = enabled;
+        exitButton.IsVisible = enabled ? false : CurrentPresentation().ShowExitButton;
+    }
+
+    /// <summary>
+    /// 供离屏导出使用：按指定目标 DIP 尺寸构造排版，不依赖 Bounds，也不触发全屏窗口。
+    /// 调用后由 Host Measure/Arrange 该控件并 RenderTargetBitmap.Render。
+    /// </summary>
+    internal DisplayPlan PrepareForExport(Size size)
+    {
+        var snapshot = CurrentPresentation();
+        exportSnapshot = snapshot;
+        var result = BuildPlan(snapshot, size);
+        plan = result;
+        lastSize = size;
+        lastDate = snapshot.Date;
+        lastHeader = snapshot.ShowHeader;
+        pageIndex = 0;
+        Render(snapshot, result);
+        return result;
+    }
+
+    internal void ShowExportPage(int index)
+    {
+        if (plan is null || plan.PageCount == 0)
+        {
+            return;
+        }
+
+        pageIndex = Math.Clamp(index, 0, plan.PageCount - 1);
+        Render(exportSnapshot ?? CurrentPresentation(), plan);
+    }
+
     private void Rebuild(bool force)
     {
         if (detached)
@@ -265,104 +338,96 @@ internal sealed class BoardView : UserControl
         }
 
         var size = Bounds.Size;
-        if (size.Width < 200 || size.Height < 200)
+        if (!(size.Width > 0) || !(size.Height > 0))
         {
             return;
         }
 
-        var day = session.Day;
-        var settings = session.Settings;
-        var showHeader = settings.ShowHeader;
+        var snapshot = CurrentPresentation();
+        var showHeader = snapshot.ShowHeader;
+        var previous = plan;
         if (!force
-            && plan is not null
+            && previous is not null
             && Math.Abs(lastSize.Width - size.Width) < 0.5
             && Math.Abs(lastSize.Height - size.Height) < 0.5
-            && lastDate == session.CurrentDate
+            && lastDate == snapshot.Date
             && lastHeader == showHeader)
         {
             return;
         }
 
+        var resetPage = previous is null || lastDate != snapshot.Date;
         lastSize = size;
-        lastDate = session.CurrentDate;
+        lastDate = snapshot.Date;
         lastHeader = showHeader;
-        plan = BuildPlan(day, settings, size, showHeader);
-        Render(day, settings, plan);
+        plan = BuildPlan(snapshot, size);
+        pageIndex = resetPage ? 0 : Math.Clamp(pageIndex, 0, Math.Max(0, plan.PageCount - 1));
+        Render(snapshot, plan);
     }
 
-    private static DisplayPlan BuildPlan(HomeworkDay day, BoardSettings settings, Size size, bool showHeader)
+    private BoardPresentationSnapshot CurrentPresentation() =>
+        exportSnapshot ?? session?.CapturePresentationSnapshot()
+        ?? throw new InvalidOperationException("看板缺少展示数据。");
+
+    private DisplayPlan BuildPlan(BoardPresentationSnapshot snapshot, Size size)
     {
-        // 准 4K（3840x2160）与 1080p 共用同一套基准：宽高取较小比例，
-        // 超宽屏再按 16:9 收敛内容宽度，保证表格不会又扁又长。
+        // 准 4K（3840x2160）与 1080p 共用同一套基准：宽高取较小比例；超宽屏按 16:9 收敛。
         var scale = LayoutSolver.FontScaleFor(size.Width, size.Height);
-        var baseFont = 78 * settings.FontScale * Math.Clamp(scale, 0.75, 2.4);
+        var baseFont = 78 * snapshot.FontScale * Math.Clamp(scale, 0.75, 2.4);
         var effectiveWidth = LayoutSolver.EffectiveWidth(size.Width, size.Height);
-        var items = new List<BoardItem>();
-        foreach (var subjectId in settings.VisibleSubjects)
-        {
-            var entry = day.Entry(subjectId);
-            items.Add(new BoardItem(subjectId, entry?.PlainText ?? string.Empty));
-        }
-
-        return LayoutSolver.Solve(items, effectiveWidth, size.Height, settings.Template, baseFont, showHeader,
-            (text, fontSize, availableWidth) => Measure(text, fontSize, availableWidth));
+        return LayoutSolver.Solve(snapshot.Items, effectiveWidth, size.Height, snapshot.Template, baseFont,
+            snapshot.ShowHeader, textMeasurer);
     }
 
-    private static double Measure(string text, double fontSize, double availableWidth)
+    private void Render(BoardPresentationSnapshot snapshot, DisplayPlan current)
     {
-        var formatted = new FormattedText(
-            text,
-            CultureInfo.CurrentUICulture,
-            FlowDirection.LeftToRight,
-            new Typeface(BoardFont),
-            fontSize,
-            Brushes.Black)
-        {
-            MaxTextWidth = Math.Max(40, availableWidth),
-        };
-        return formatted.Height;
-    }
-
-    private void Render(HomeworkDay day, BoardSettings settings, DisplayPlan current)
-    {
-        var dateString = session.CurrentDate.ToString("yyyy年M月d日", CultureInfo.InvariantCulture);
-        var className = settings.ClassName?.Trim() ?? string.Empty;
+        var dateString = snapshot.Date.ToString("yyyy年M月d日", CultureInfo.InvariantCulture);
+        var className = snapshot.ClassName;
         dateText.Text = string.IsNullOrEmpty(className) ? dateString : className + "　" + dateString;
         dateText.FontSize = Math.Max(26, current.HeaderHeight * 0.32);
         subjectTitle.FontSize = Math.Max(26, current.HeaderHeight * 0.36);
 
         var marginX = current.Width * LayoutSolver.SafetyMarginRatio;
         var marginY = current.Height * LayoutSolver.SafetyMarginRatio;
-        // current.Width 是收敛后的有效宽度；超宽屏上把表格居中，而不是贴左。
         var tableWidth = Math.Max(200, current.Width - 2 * marginX);
 
-        header.IsVisible = settings.ShowHeader;
-        exitButton.IsVisible = settings.ShowExitButton;
-        header.Height = Math.Max(56, current.HeaderHeight);
-        header.Width = tableWidth;
-        header.HorizontalAlignment = HorizontalAlignment.Center;
-        header.Margin = new Thickness(0, marginY, 0, 0);
-        header.ColumnDefinitions = new ColumnDefinitions(
-            (current.LabelRatio * 100).ToString(CultureInfo.InvariantCulture) + "*," +
-            ((1 - current.LabelRatio) * 100).ToString(CultureInfo.InvariantCulture) + "*");
+        header.IsVisible = snapshot.ShowHeader;
+        if (snapshot.ShowHeader)
+        {
+            header.Height = current.HeaderHeight;
+            header.Width = tableWidth;
+            header.HorizontalAlignment = HorizontalAlignment.Center;
+            header.Margin = new Thickness(0, marginY, 0, 0);
+            ApplyHeaderLayout(current);
+        }
+
+        footer.Height = current.FooterHeight;
+        footer.IsVisible = current.FooterHeight > 0;
+        exitButton.IsVisible = snapshot.ShowExitButton && !exportMode;
+        pageText.IsVisible = !current.IsComplete || current.PageCount > 1;
+        pageText.Text = !current.IsComplete
+            ? current.IncompleteReason ?? "看板未能完整排版，已停止显示。"
+            : current.PageCount > 1
+            ? "第 " + (pageIndex + 1).ToString(CultureInfo.InvariantCulture) + " / "
+              + current.PageCount.ToString(CultureInfo.InvariantCulture) + " 页"
+            : string.Empty;
 
         content.Children.Clear();
         content.Width = tableWidth;
         content.HorizontalAlignment = HorizontalAlignment.Center;
         content.Margin = new Thickness(0, 0, 0, marginY);
 
-        if (current.Rows.Count == 0)
+        if (!current.IsComplete || current.PageCount == 0 || pageIndex < 0 || pageIndex >= current.PageCount)
         {
             return;
         }
 
+        var page = current.Pages[pageIndex];
         var columns = LayoutTemplates.Columns(current.Template);
-        var rowCount = (current.Rows.Count + columns - 1) / columns;
-        var rowHeights = new string[rowCount];
-        for (var row = 0; row < rowCount; row++)
+        var rowHeights = new List<string>(page.Rows.Count);
+        foreach (var row in page.Rows)
         {
-            rowHeights[row] = current.Rows[Math.Min(row * columns, current.Rows.Count - 1)]
-                .Height.ToString("0.##", CultureInfo.InvariantCulture);
+            rowHeights.Add(row.Height.ToString("0.###", CultureInfo.InvariantCulture) + "*");
         }
 
         var table = new Grid
@@ -372,39 +437,72 @@ internal sealed class BoardView : UserControl
         };
         if (columns > 1)
         {
-            table.ColumnSpacing = Math.Max(16, current.Gap * 2);
+            table.ColumnSpacing = LayoutSolver.ColumnGap;
         }
 
-        foreach (var row in current.Rows)
+        for (var rowIndex = 0; rowIndex < page.Rows.Count; rowIndex++)
         {
-            var cell = BuildCell(day, row, current, settings);
-            Grid.SetColumn(cell, row.Index % columns);
-            Grid.SetRow(cell, row.Index / columns);
-            table.Children.Add(cell);
+            foreach (var cell in page.Rows[rowIndex].Cells)
+            {
+                var control = BuildCell(current, cell);
+                Grid.SetColumn(control, cell.SubjectIndex % columns);
+                Grid.SetRow(control, rowIndex);
+                table.Children.Add(control);
+            }
         }
 
         content.Children.Add(table);
     }
 
-    private static Control BuildCell(HomeworkDay day, PlannedRow row, DisplayPlan plan, BoardSettings settings)
+    private void ApplyHeaderLayout(DisplayPlan current)
     {
-        var subjectName = SubjectCatalog.DisplayName(settings, row.SubjectId);
-        var entry = day.Entry(row.SubjectId);
-        var labelFont = Math.Max(24, row.FontSize * 1.12);
-        if (subjectName.Length > 4)
+        var columns = LayoutTemplates.Columns(current.Template);
+        if (columns > 1)
         {
-            // 改名/自定义名称最多 12 字：长名按比例缩字号，仍放不下时靠下面的换行兜底。
-            labelFont = Math.Max(24, labelFont * Math.Min(1, 4.0 / subjectName.Length));
+            // 多科列时不再放孤立的「科目」表头：只留班级+日期，跨满整行。
+            headerLeft.IsVisible = false;
+            header.ColumnDefinitions = new ColumnDefinitions("*");
+            Grid.SetColumn(headerRight, 0);
+        }
+        else
+        {
+            headerLeft.IsVisible = true;
+            var ratio = Math.Clamp(current.LabelRatio, 0.05, 0.5);
+            header.ColumnDefinitions = new ColumnDefinitions(
+                (ratio * 100).ToString("0.##", CultureInfo.InvariantCulture) + "*," +
+                ((1 - ratio) * 100).ToString("0.##", CultureInfo.InvariantCulture) + "*");
+            Grid.SetColumn(headerRight, 1);
+        }
+    }
+
+    private Control BuildCell(DisplayPlan current, PlannedCell cell)
+    {
+        var displayLabel = cell.IsContinuation ? cell.Label + "（续）" : cell.Label;
+        var labelFont = cell.LabelFontSize;
+        if (cell.IsContinuation)
+        {
+            labelFont = LayoutSolver.LabelFontFor(cell.FontSize, displayLabel);
+            var maxWidth = Math.Max(1, cell.LabelWidth - 2 * LayoutSolver.LabelPaddingX);
+            var height = textMeasurer.MeasureLabel(displayLabel, labelFont, maxWidth).Height + 2 * LayoutSolver.LabelPaddingY;
+            while (height > cell.LabelHeight + 0.01 && labelFont > LayoutSolver.LabelMinFontSize)
+            {
+                labelFont = Math.Max(LayoutSolver.LabelMinFontSize, labelFont - 1);
+                height = textMeasurer.MeasureLabel(displayLabel, labelFont, maxWidth).Height + 2 * LayoutSolver.LabelPaddingY;
+            }
         }
 
         var label = new Border
         {
             Background = new SolidColorBrush(LabelGray),
             BorderBrush = GridBrush,
-            BorderThickness = new Thickness(0, 0, TableLine, 0),
+            BorderThickness = cell.LabelOnTop
+                ? new Thickness(0, 0, 0, LayoutSolver.TableLine)
+                : new Thickness(0, 0, LayoutSolver.TableLine, 0),
+            Padding = new Thickness(LayoutSolver.LabelPaddingX, LayoutSolver.LabelPaddingY),
+            VerticalAlignment = VerticalAlignment.Stretch,
             Child = new TextBlock
             {
-                Text = subjectName,
+                Text = displayLabel,
                 FontFamily = BoardFont,
                 FontSize = labelFont,
                 FontWeight = FontWeight.SemiBold,
@@ -419,37 +517,64 @@ internal sealed class BoardView : UserControl
         var body = new TextBlock
         {
             FontFamily = BoardFont,
-            FontSize = row.FontSize,
+            FontSize = cell.FontSize,
             Foreground = new SolidColorBrush(Ink),
             TextWrapping = TextWrapping.Wrap,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            MaxLines = Math.Max(1, (int)Math.Floor((row.Height - 2 * LayoutSolver.CellPadding) / (row.FontSize * 1.45))),
+            TextTrimming = TextTrimming.None,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(LayoutSolver.CellPadding, 0),
+            Margin = new Thickness(LayoutSolver.CellPadding),
         };
-        if (entry is not null && entry.Runs.Count > 0)
+        if (cell.Runs.Count > 0)
         {
-            RichTextRenderer.Apply(body, entry.Runs, row.FontSize);
+            RichTextRenderer.Apply(body, cell.Runs, cell.FontSize, whiteboard: true);
         }
 
-        var inner = new Grid
+        var inner = new Grid();
+        if (cell.LabelOnTop)
         {
-            ColumnDefinitions = new ColumnDefinitions(
-                (plan.LabelRatio * 100).ToString(CultureInfo.InvariantCulture) + "*," +
-                ((1 - plan.LabelRatio) * 100).ToString(CultureInfo.InvariantCulture) + "*"),
-        };
-        inner.Children.Add(label);
-        Grid.SetColumn(body, 1);
-        inner.Children.Add(body);
+            label.Height = cell.LabelHeight;
+            inner.RowDefinitions = new RowDefinitions("Auto,*");
+            inner.Children.Add(label);
+            Grid.SetRow(label, 0);
+            inner.Children.Add(body);
+            Grid.SetRow(body, 1);
+        }
+        else
+        {
+            inner.ColumnDefinitions = new ColumnDefinitions(
+                cell.LabelWidth.ToString("0.##", CultureInfo.InvariantCulture) + ",*");
+            inner.Children.Add(label);
+            inner.Children.Add(body);
+            Grid.SetColumn(body, 1);
+        }
 
         return new Border
         {
             Background = new SolidColorBrush(CellWhite),
             BorderBrush = GridBrush,
-            BorderThickness = new Thickness(0, 0, 0, TableLine),
+            BorderThickness = new Thickness(0, 0, 0, LayoutSolver.TableLine),
             ClipToBounds = true,
             Child = inner,
         };
+    }
+
+    /// <summary>翻页；只换当前页并重建该页控件，不重新测量。返回是否真的换了页。</summary>
+    internal bool TryMovePage(int delta)
+    {
+        if (detached || plan is not { IsComplete: true } || plan.PageCount <= 1)
+        {
+            return false;
+        }
+
+        var next = Math.Clamp(pageIndex + delta, 0, plan.PageCount - 1);
+        if (next == pageIndex)
+        {
+            return false;
+        }
+
+        pageIndex = next;
+        Render(exportSnapshot ?? CurrentPresentation(), plan);
+        return true;
     }
 
     private bool exitPressed;
@@ -464,8 +589,7 @@ internal sealed class BoardView : UserControl
 
         exitPressed = false;
         exitHint.Text = "长按退出";
-        // 退出必须走窗口的 ExitRequested，由宿主复位 onScreen 并落盘；
-        // 直接 HideCompletely 会让宿主仍以为看板在屏上，下一次入口只再隐藏一次。
+        // 退出必须走窗口的 ExitRequested，由宿主复位 onScreen 并落盘。
         (TopLevel.GetTopLevel(this) as HomeworkBoardWindow)?.RequestExit();
     }
 
@@ -477,15 +601,18 @@ internal sealed class BoardView : UserControl
             exitHint.Text = "继续按住…";
             target.Opacity = 0.9;
             exitTimer.Start();
+            // 捕获指针：滑出按钮后释放必须收到 PointerReleased/CaptureLost，不能继续计时误退出。
+            e.Pointer.Capture(target);
             e.Handled = true;
         };
 
-        target.PointerReleased += (_, _) =>
+        target.PointerReleased += (_, e) =>
         {
             exitPressed = false;
             exitTimer.Stop();
             exitHint.Text = "长按退出";
             target.Opacity = 0.92;
+            e.Pointer.Capture(null);
         };
 
         target.PointerCaptureLost += (_, _) =>
@@ -499,11 +626,6 @@ internal sealed class BoardView : UserControl
 
     private void OnSwipePointerPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (!session.Settings.AllowSwipeDate)
-        {
-            return;
-        }
-
         var point = e.GetCurrentPoint(this);
         if (!point.Properties.IsLeftButtonPressed)
         {
@@ -522,17 +644,38 @@ internal sealed class BoardView : UserControl
         }
 
         swipePointer = null;
-        if (!session.Settings.AllowSwipeDate)
+        var position = e.GetPosition(this);
+        var delta = SwipeGesture.DateDelta(position.X - swipeStart.X, position.Y - swipeStart.Y);
+        if (delta == 0)
         {
             return;
         }
 
-        var position = e.GetPosition(this);
-        var delta = SwipeGesture.DateDelta(position.X - swipeStart.X, position.Y - swipeStart.Y);
-        if (delta != 0)
+        var snapshot = exportSnapshot ?? session?.CapturePresentationSnapshot();
+        if (snapshot is null)
         {
-            session.MoveDays(delta);
+            return;
         }
+
+        var action = BoardNavigation.ResolveHorizontal(plan?.PageCount ?? 0, pageIndex, delta,
+            snapshot.AllowSwipeDate, snapshot.Date);
+        switch (action)
+        {
+            case BoardNavigationAction.PreviousPage:
+            case BoardNavigationAction.NextPage:
+                TryMovePage(delta);
+                break;
+            case BoardNavigationAction.PreviousDate:
+            case BoardNavigationAction.NextDate:
+                if (session is not null) _ = MoveDaysSafelyAsync(delta);
+                break;
+        }
+    }
+
+    private async Task MoveDaysSafelyAsync(int delta)
+    {
+        try { await session!.MoveDaysAsync(delta).ConfigureAwait(true); }
+        catch (Exception ex) { session?.Logger.Warning("看板切换日期失败：" + ex.Message); }
     }
 
     private void OnSwipePointerCaptureLost(object? sender, PointerCaptureLostEventArgs e) => swipePointer = null;

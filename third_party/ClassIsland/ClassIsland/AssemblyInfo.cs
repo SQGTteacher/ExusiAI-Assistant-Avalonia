@@ -9,3 +9,4 @@ using System.Windows;
 // [assembly: SupportedOSPlatform("Windows")]
 
 [assembly:InternalsVisibleTo("ClassIsland.Desktop")]
+[assembly:InternalsVisibleTo("ExusiAI.ClassIsland.Tests")]

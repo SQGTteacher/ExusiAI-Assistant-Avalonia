@@ -30,6 +30,7 @@ public partial class WeatherSettingsPage : SettingsPageBase
     private ILogger<WeatherSettingsPage> Logger => ViewModel.Logger;
 
     public SettingsService SettingsService { get; }
+    private bool _isLoaded;
 
     public WeatherSettingsPage(SettingsService settingsService, IWeatherService weatherService, ILocationService locationService, ILogger<WeatherSettingsPage> logger)
     {
@@ -122,12 +123,26 @@ public partial class WeatherSettingsPage : SettingsPageBase
 
     private void WeatherSettingsPage_OnLoaded(object sender, RoutedEventArgs e)
     {
+        if (_isLoaded)
+        {
+            return;
+        }
+
+        _isLoaded = true;
         SettingsService.Settings.PropertyChanged += OnSettingsOnPropertyChanged;
+        ViewModel.Activate();
         _ = ViewModel.InitializeAsync();
     }
 
     private void WeatherSettingsPage_OnUnloaded(object sender, RoutedEventArgs e)
     {
+        if (!_isLoaded)
+        {
+            return;
+        }
+
+        _isLoaded = false;
         SettingsService.Settings.PropertyChanged -= OnSettingsOnPropertyChanged;
+        ViewModel.Deactivate();
     }
 }

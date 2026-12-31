@@ -1,4 +1,4 @@
-﻿<controls:SettingsPageBase x:Class="ClassIsland.Views.SettingPages.WindowSettingsPage"
+<controls:SettingsPageBase x:Class="ClassIsland.Views.SettingPages.WindowSettingsPage"
       xmlns="https://github.com/avaloniaui"
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
       xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" 
@@ -23,9 +23,9 @@
         <StackPanel Classes="settings-container animated-intro">
             <!-- 窗口停靠位置 -->
             <ci:IconText Glyph="&#xE62F;" Text="窗口停靠位置" />
-            <Grid Margin="0 8 0 0" ColumnDefinitions="*,*">
+            <WrapPanel Margin="0 8 0 0" Orientation="Horizontal">
 
-                <StackPanel Grid.Column="0" Margin="0 0 8 0">
+                <StackPanel Width="300" Margin="0 0 12 12">
                     <Border
                         BorderBrush="{DynamicResource TextFillColorPrimaryBrush}"
                         BorderThickness="8" CornerRadius="4"
@@ -34,23 +34,23 @@
                         <Grid RowDefinitions="*,Auto">
                             <Grid Grid.Row="0" Margin="8">
                                 <RadioButton VerticalAlignment="Top" HorizontalAlignment="Left"
-                                             IsChecked="{Binding ViewModel.SettingsService.Settings.WindowDockingLocation, Converter={StaticResource IntToRadioButtonSelectionConverter}, ConverterParameter=0}" />
+                                             IsChecked="{Binding ViewModel.SettingsService.Settings.WindowDockingLocation, Converter={StaticResource IntToRadioButtonSelectionConverter}, ConverterParameter=0}" ToolTip.Tip="停靠锚点：左上" AutomationProperties.Name="窗口停靠锚点：左上" />
                                 <RadioButton VerticalAlignment="Top"
                                              HorizontalAlignment="Center"
-                                             IsChecked="{Binding ViewModel.SettingsService.Settings.WindowDockingLocation, Converter={StaticResource IntToRadioButtonSelectionConverter}, ConverterParameter=1}" />
+                                             IsChecked="{Binding ViewModel.SettingsService.Settings.WindowDockingLocation, Converter={StaticResource IntToRadioButtonSelectionConverter}, ConverterParameter=1}" ToolTip.Tip="停靠锚点：上中" AutomationProperties.Name="窗口停靠锚点：上中" />
                                 <RadioButton VerticalAlignment="Top"
                                              HorizontalAlignment="Right"
-                                             IsChecked="{Binding ViewModel.SettingsService.Settings.WindowDockingLocation, Converter={StaticResource IntToRadioButtonSelectionConverter}, ConverterParameter=2}" />
+                                             IsChecked="{Binding ViewModel.SettingsService.Settings.WindowDockingLocation, Converter={StaticResource IntToRadioButtonSelectionConverter}, ConverterParameter=2}" ToolTip.Tip="停靠锚点：右上" AutomationProperties.Name="窗口停靠锚点：右上" />
 
                                 <RadioButton VerticalAlignment="Bottom"
                                              HorizontalAlignment="Left"
-                                             IsChecked="{Binding ViewModel.SettingsService.Settings.WindowDockingLocation, Converter={StaticResource IntToRadioButtonSelectionConverter}, ConverterParameter=3}" />
+                                             IsChecked="{Binding ViewModel.SettingsService.Settings.WindowDockingLocation, Converter={StaticResource IntToRadioButtonSelectionConverter}, ConverterParameter=3}" ToolTip.Tip="停靠锚点：左下" AutomationProperties.Name="窗口停靠锚点：左下" />
                                 <RadioButton VerticalAlignment="Bottom"
                                              HorizontalAlignment="Center"
-                                             IsChecked="{Binding ViewModel.SettingsService.Settings.WindowDockingLocation, Converter={StaticResource IntToRadioButtonSelectionConverter}, ConverterParameter=4}" />
+                                             IsChecked="{Binding ViewModel.SettingsService.Settings.WindowDockingLocation, Converter={StaticResource IntToRadioButtonSelectionConverter}, ConverterParameter=4}" ToolTip.Tip="停靠锚点：下中" AutomationProperties.Name="窗口停靠锚点：下中" />
                                 <RadioButton VerticalAlignment="Bottom"
                                              HorizontalAlignment="Right"
-                                             IsChecked="{Binding ViewModel.SettingsService.Settings.WindowDockingLocation, Converter={StaticResource IntToRadioButtonSelectionConverter}, ConverterParameter=5}" />
+                                             IsChecked="{Binding ViewModel.SettingsService.Settings.WindowDockingLocation, Converter={StaticResource IntToRadioButtonSelectionConverter}, ConverterParameter=5}" ToolTip.Tip="停靠锚点：右下" AutomationProperties.Name="窗口停靠锚点：右下" />
                             </Grid>
                             <Border  Grid.Row="1" Height="16"
                                      TextElement.Foreground="{DynamicResource TextFillColorPrimaryBrush}"
@@ -70,18 +70,26 @@
                             </Border>
                         </Grid>
                     </Border>
+                    <StackPanel Orientation="Horizontal" Margin="0 8 0 0">
+                        <TextBlock Classes="l-instructive" Text="当前锚点：" />
+                        <TextBlock Classes="l-instructive" Text="左上" IsVisible="{Binding ViewModel.SettingsService.Settings.WindowDockingLocation, Converter={StaticResource IntToRadioButtonSelectionConverter}, ConverterParameter=0}" />
+                        <TextBlock Classes="l-instructive" Text="上中" IsVisible="{Binding ViewModel.SettingsService.Settings.WindowDockingLocation, Converter={StaticResource IntToRadioButtonSelectionConverter}, ConverterParameter=1}" />
+                        <TextBlock Classes="l-instructive" Text="右上" IsVisible="{Binding ViewModel.SettingsService.Settings.WindowDockingLocation, Converter={StaticResource IntToRadioButtonSelectionConverter}, ConverterParameter=2}" />
+                        <TextBlock Classes="l-instructive" Text="左下" IsVisible="{Binding ViewModel.SettingsService.Settings.WindowDockingLocation, Converter={StaticResource IntToRadioButtonSelectionConverter}, ConverterParameter=3}" />
+                        <TextBlock Classes="l-instructive" Text="下中" IsVisible="{Binding ViewModel.SettingsService.Settings.WindowDockingLocation, Converter={StaticResource IntToRadioButtonSelectionConverter}, ConverterParameter=4}" />
+                        <TextBlock Classes="l-instructive" Text="右下" IsVisible="{Binding ViewModel.SettingsService.Settings.WindowDockingLocation, Converter={StaticResource IntToRadioButtonSelectionConverter}, ConverterParameter=5}" />
+                    </StackPanel>
                 </StackPanel>
 
-                <StackPanel Grid.Column="1" HorizontalAlignment="Stretch"
-                            Margin="8 0 0 0">
+                <StackPanel Width="350" Margin="0 0 0 12">
                     <Grid ColumnDefinitions="*,*">
                         <!-- 向右偏移 -->
-                        <ci:Field Label="向右偏移" Grid.Column="0">
+                        <ci:Field Label="向右偏移" Suffix="px" Grid.Column="0">
                             <controls1:NumberBox Value="{Binding ViewModel.SettingsService.Settings.WindowDockingOffsetX, Converter={x:Static ci:NotNaNConverter.Instance}}"
                                                  SpinButtonPlacementMode="Inline"/>
                         </ci:Field>
                         <!-- 向下偏移 -->
-                        <ci:Field Label="向下偏移" Grid.Column="1">
+                        <ci:Field Label="向下偏移" Suffix="px" Grid.Column="1">
                             <controls1:NumberBox Value="{Binding ViewModel.SettingsService.Settings.WindowDockingOffsetY, Converter={x:Static ci:NotNaNConverter.Instance}}"
                                                  SpinButtonPlacementMode="Inline"/>
                         </ci:Field>
@@ -120,11 +128,11 @@
                     </Button>
 
                     <TextBlock Margin="0 16 0 0" TextWrapping="Wrap"
-                               Text="应用会以左图的位置显示在指定的显示器上。如果指定的显示器不存在，那么应用会显示在主显示器上。" 
+                               Text="请在左图的六个锚点中选择主界面停靠的位置，圆点旁的标签表示当前选中的锚点。应用会以该位置显示在指定的显示器上；如果指定的显示器不存在，那么应用会显示在主显示器上。"
                                Classes="l-instructive"/>
                     <!--<TextBlock Text="{Binding ViewModel.SettingsService.Settings.WindowDockingLocation, Mode=OneWay}"/>-->
                 </StackPanel>
-            </Grid>
+            </WrapPanel>
             <Separator Margin="0 12" />
             
             <controls1:InfoBar Message="初始化 RawInput 失败，将使用兼容模式判断光标位置。详细请查看日志。"

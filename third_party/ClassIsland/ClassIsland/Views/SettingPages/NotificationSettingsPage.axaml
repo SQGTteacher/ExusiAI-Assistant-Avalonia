@@ -1,4 +1,4 @@
-﻿<controls:SettingsPageBase x:Class="ClassIsland.Views.SettingPages.NotificationSettingsPage"
+<controls:SettingsPageBase x:Class="ClassIsland.Views.SettingPages.NotificationSettingsPage"
                            xmlns="https://github.com/avaloniaui"
                            xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                            xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
@@ -491,6 +491,13 @@
                         
                     </DataTemplate>
                 </ci:Emptiable.ContentTemplate>
+                <ci:Emptiable.EmptyContent>
+                    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="8" Margin="24">
+                        <TextBlock Text="尚未选择提醒提供方" FontWeight="Medium" HorizontalAlignment="Center" />
+                        <TextBlock Text="请在左侧选择一个提醒提供方，以查看和修改它的详细设置。"
+                                   TextWrapping="Wrap" TextAlignment="Center" Classes="l-instructive" />
+                    </StackPanel>
+                </ci:Emptiable.EmptyContent>
             </ci:Emptiable>
         </controls1:ListDetailView.RightContent>
     </controls1:ListDetailView>

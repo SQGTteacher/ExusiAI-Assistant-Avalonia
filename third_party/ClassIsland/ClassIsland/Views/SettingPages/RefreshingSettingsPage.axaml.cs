@@ -68,6 +68,13 @@ public partial class RefreshingSettingsPage : SettingsPageBase
 
     private void ButtonExit_OnClick(object? sender, RoutedEventArgs e)
     {
+        if (Application.Current is ClassIsland.App { EmbeddedOptions: not null })
+        {
+            // 嵌入时进程归 ExusiAI 宿主所有；App.Stop() 也做了拦截，这里额外把原因说清楚。
+            this.ShowToast("ClassIsland 作为 ExusiAI 插件运行，请使用 ExusiAI 主窗口的退出入口。");
+            return;
+        }
+
         AppBase.Current.Stop();
     }
 

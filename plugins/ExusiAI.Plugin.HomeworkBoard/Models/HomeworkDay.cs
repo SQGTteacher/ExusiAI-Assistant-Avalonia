@@ -118,10 +118,14 @@ public sealed class HomeworkDay
                 }
             }
         }
+        // 正式读取先验证，不会把重复/空条目静默合并后丢掉后项；这里仍拒绝被调用方手工制造的坏结构。
         var existing = new Dictionary<string, HomeworkEntry>(StringComparer.Ordinal);
         foreach (var entry in Entries)
         {
-            existing.TryAdd(entry.SubjectId, entry);
+            if (entry is null || string.IsNullOrWhiteSpace(entry.SubjectId))
+                throw new InvalidOperationException("作业条目包含空元素或空科目键。");
+            if (!existing.TryAdd(entry.SubjectId, entry))
+                throw new InvalidOperationException("作业条目包含重复科目键：" + entry.SubjectId);
         }
 
         var rebuilt = new List<HomeworkEntry>(ordered.Count + (Entries.Count - existing.Count));
