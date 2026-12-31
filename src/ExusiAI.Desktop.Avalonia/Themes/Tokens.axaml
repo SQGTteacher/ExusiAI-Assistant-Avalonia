@@ -7,8 +7,8 @@
     在这种嵌套方式下解析不到，页面会整体回落到 ClassIsland 的默认配色。
   -->
   <SolidColorBrush x:Key="ExusiWindowBrush" Color="#18181B" />
-  <!-- 导航栏与标题栏构成固定深色框架，不随浅色主题变化：
-       导航项的前景由 ClassIsland 主题固定为白色，浅底白字不可读。 -->
+  <!-- 深色启动基线；运行时导航栏随宿主主题替换（浅色为浅底深字，
+       与 FluentAvalonia 实际的导航前景一致，不能把深色底固定到浅色主题）。 -->
   <SolidColorBrush x:Key="ExusiNavBrush" Color="#18181B" />
   <SolidColorBrush x:Key="ExusiContentBrush" Color="#202024" />
   <SolidColorBrush x:Key="ExusiSurfaceBrush" Color="#27272B" />
@@ -17,6 +17,9 @@
   <SolidColorBrush x:Key="ExusiTextPrimaryBrush" Color="#F3F3F3" />
   <SolidColorBrush x:Key="ExusiTextSecondaryBrush" Color="#B0B0B5" />
   <SolidColorBrush x:Key="ExusiAccentBrush" Color="#7C6CF0" />
+  <!-- 深色下强调文字单独取亮一档，对内容底 #202024 / 卡片底 #27272B 均 >= 7:1；
+       运行时浅色会替换成更深的一档。填充与色块继续使用 ExusiAccentBrush。 -->
+  <SolidColorBrush x:Key="ExusiAccentTextBrush" Color="#B7ADFF" />
   <SolidColorBrush x:Key="ExusiDangerBrush" Color="#F2555A" />
   <SolidColorBrush x:Key="ExusiSuccessBrush" Color="#3DD68C" />
   <SolidColorBrush x:Key="ExusiWarningBrush" Color="#F5A524" />

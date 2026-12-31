@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
@@ -22,10 +23,26 @@ internal static class Notifier
 
     private static readonly List<Window> active = new();
 
-    public static void Notify(string title, string message) =>
-        Dispatcher.UIThread.Post(() => Show(title, message));
+    /// <summary>在 UI 线程显示一条通知，返回是否成功创建了通知窗口。</summary>
+    public static async Task<bool> Notify(string title, string message)
+    {
+        try
+        {
+            if (Dispatcher.UIThread.CheckAccess())
+            {
+                return Show(title, message);
+            }
 
-    private static void Show(string title, string message)
+            return await Dispatcher.UIThread.InvokeAsync(() => Show(title, message));
+        }
+        catch (Exception exception)
+        {
+            App.Logger?.LogError(exception, "Failed to queue an in-app notification.");
+            return false;
+        }
+    }
+
+    private static bool Show(string title, string message)
     {
         try
         {
@@ -87,11 +104,13 @@ internal static class Notifier
                     App.Logger?.LogWarning(exception, "Failed to close a notification window.");
                 }
             }, TimeSpan.FromSeconds(6));
+            return true;
         }
         catch (Exception exception)
         {
             // 通知失败绝不能影响主流程，记录后静默放弃。
             App.Logger?.LogError(exception, "Failed to show an in-app notification.");
+            return false;
         }
     }
 

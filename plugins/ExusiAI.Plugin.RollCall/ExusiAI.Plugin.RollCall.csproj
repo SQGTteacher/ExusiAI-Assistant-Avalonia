@@ -10,6 +10,9 @@
     <ProjectReference Include="..\..\src\ExusiAI.Extension.Avalonia\ExusiAI.Extension.Avalonia.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="ExusiAI.Extension.Runtime.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <None Include="package.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
     <None Include="README.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
   </ItemGroup>

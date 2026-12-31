@@ -60,3 +60,31 @@ public sealed class AppPaths : IAppPaths
         }
     }
 }
+
+/// <summary>
+/// 数据目录不可写时的最后退路。显式指定隔离数据根时，退路也必须落在这个根内，
+/// 不能读取或覆盖同一台机器上默认实例的 %TEMP%\ExusiAI。
+/// </summary>
+public static class DataRootFallback
+{
+    public const string DirectoryName = "fallback";
+
+    public static bool IsIsolated => !string.IsNullOrWhiteSpace(
+        Environment.GetEnvironmentVariable(AppPaths.DataRootVariable));
+
+    public static string GetDirectory(IAppPaths paths)
+    {
+        ArgumentNullException.ThrowIfNull(paths);
+        // 未设置隔离根时保持原行为；设置后只能使用该根内的独立 fallback。
+        return IsIsolated
+            ? Path.Combine(paths.UserDataDirectory, DirectoryName)
+            : Path.Combine(Path.GetTempPath(), "ExusiAI");
+    }
+
+    public static string GetDirectory() => GetDirectory(new AppPaths());
+
+    public static string GetLogsDirectory(IAppPaths paths) =>
+        Path.Combine(GetDirectory(paths), "logs");
+
+    public static string GetLogsDirectory() => GetLogsDirectory(new AppPaths());
+}

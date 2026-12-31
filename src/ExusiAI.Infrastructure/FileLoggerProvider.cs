@@ -18,7 +18,7 @@ public sealed class FileLoggerProvider(IAppPaths paths) : ILoggerProvider
         var name = $"exusiai-{DateTime.Now:yyyyMMdd-HHmmss}-{Environment.ProcessId}.log";
         // 主目录不可写时退化到系统临时目录：受限环境（沙箱、服务账户）下 %LocalAppData%\ExusiAI
         // 整体只读，系统 Temp 是唯一还能写的位置，日志不能因此丢失。
-        foreach (var directory in new[] { paths.LogsDirectory, Path.Combine(Path.GetTempPath(), "ExusiAI", "logs") })
+        foreach (var directory in new[] { paths.LogsDirectory, DataRootFallback.GetLogsDirectory(paths) })
         {
             try
             {

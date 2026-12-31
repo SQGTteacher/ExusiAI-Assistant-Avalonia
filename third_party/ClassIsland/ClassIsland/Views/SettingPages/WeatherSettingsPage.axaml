@@ -70,7 +70,8 @@
                     Padding="20"
                     CornerRadius="12"
                     Margin="0 0 0 4">
-                <StackPanel Spacing="16">
+                <Panel>
+                <StackPanel Spacing="16" IsVisible="{Binding ViewModel.HasWeatherData}">
                     <Grid ColumnDefinitions="Auto, *, Auto">
                         <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="14">
                             <controls2:WeatherPackIconControl MinWidth="52" MaxWidth="120" Height="52"
@@ -84,7 +85,7 @@
                                 <TextBlock Classes="l-instructive"
                                            FontSize="12"
                                            Opacity="0.6"
-                                           Text="{Binding ViewModel.SettingsService.Settings.LastWeatherInfo.UpdateTime, StringFormat='更新于 {0:HH:mm}'}" />
+                                           Text="{Binding ViewModel.WeatherUpdatedAtText}" />
                             </StackPanel>
                         </StackPanel>
                         <StackPanel Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Center"
@@ -147,7 +148,33 @@
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
                 </StackPanel>
+                <Grid IsVisible="{Binding !ViewModel.HasWeatherData}" ColumnDefinitions="*,Auto">
+                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="6">
+                        <TextBlock Text="尚无天气数据" FontWeight="Medium" />
+                        <TextBlock Classes="l-instructive" TextWrapping="Wrap"
+                                   Text="请确认已选择城市或允许定位，并检查网络连接，然后点击刷新。" />
+                    </StackPanel>
+                    <Grid Grid.Column="1" VerticalAlignment="Center" Margin="12 0 0 0">
+                        <Button Content="{ci:FluentIcon &#xE0B5;}" ToolTip.Tip="刷新"
+                                Width="40" Height="40" Theme="{StaticResource TransparentButton}"
+                                Click="ButtonRefreshWeather_OnClick"
+                                IsVisible="{Binding !ViewModel.IsRefreshingWeather}" />
+                        <controls3:ProgressRing Width="40" Height="40" IsIndeterminate="True"
+                                                IsVisible="{Binding ViewModel.IsRefreshingWeather}" />
+                    </Grid>
+                </Grid>
+                </Panel>
             </Border>
+
+            <TextBlock Classes="l-instructive" TextWrapping="Wrap"
+                       Margin="0 4 0 0"
+                       Text="{Binding ViewModel.WeatherStatusText}"
+                       IsVisible="{Binding !ViewModel.IsWeatherStatusError}" />
+            <TextBlock TextWrapping="Wrap"
+                       Margin="0 4 0 0"
+                       Foreground="{DynamicResource SystemFillColorCriticalBrush}"
+                       Text="{Binding ViewModel.WeatherStatusText}"
+                       IsVisible="{Binding ViewModel.IsWeatherStatusError}" />
 
             <Separator Margin="0 16 0 8" />
             <controls1:IconText Glyph="&#xE7C5;" Text="位置设置" Margin="0 0 0 8" />

@@ -13,6 +13,7 @@ internal sealed class HomeworkBoardWindow : Window
 {
     private readonly HomeworkBoardSession session;
     private readonly BoardView board;
+    private bool dateNavigationPending;
 
     /// <summary>Esc / 长按按钮等窗口内触发的退出：宿主必须据此复位 onScreen、写盘并重新允许再打开。</summary>
     public event EventHandler? ExitRequested;
@@ -103,6 +104,16 @@ internal sealed class HomeworkBoardWindow : Window
     /// </summary>
     internal void HideCompletely() => Position = ParkedPosition;
 
+    /// <summary>键盘/触控只发起一次异步导航；快速重复按键由会话切换冻结自然忽略，不阻塞 UI 线程。</summary>
+    private async Task NavigateDateAsync(Func<Task<bool>> navigate)
+    {
+        if (dateNavigationPending) return;
+        dateNavigationPending = true;
+        try { await navigate().ConfigureAwait(true); }
+        catch (Exception ex) { session.Logger.Warning("看板切换日期失败：" + ex.Message); }
+        finally { dateNavigationPending = false; }
+    }
+
     protected override void OnKeyDown(KeyEventArgs e)
     {
         ArgumentNullException.ThrowIfNull(e);
@@ -113,18 +124,38 @@ internal sealed class HomeworkBoardWindow : Window
                 RequestExit();
                 return;
             case Key.Left:
-            case Key.PageUp:
                 e.Handled = true;
-                session.MoveDays(-1);
+                if (board.PageCount > 1)
+                {
+                    board.TryMovePage(-1);
+                }
+                else
+                {
+                    _ = NavigateDateAsync(() => session.MoveDaysAsync(-1));
+                }
                 return;
             case Key.Right:
+                e.Handled = true;
+                if (board.PageCount > 1)
+                {
+                    board.TryMovePage(1);
+                }
+                else
+                {
+                    _ = NavigateDateAsync(() => session.MoveDaysAsync(1));
+                }
+                return;
+            case Key.PageUp:
+                e.Handled = true;
+                _ = NavigateDateAsync(() => session.MoveDaysAsync(-1));
+                return;
             case Key.PageDown:
                 e.Handled = true;
-                session.MoveDays(1);
+                _ = NavigateDateAsync(() => session.MoveDaysAsync(1));
                 return;
             case Key.T:
                 e.Handled = true;
-                session.GoToToday();
+                _ = NavigateDateAsync(() => session.GoToTodayAsync());
                 return;
         }
 

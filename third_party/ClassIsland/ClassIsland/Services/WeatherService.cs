@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Globalization;
@@ -45,7 +45,13 @@ public class WeatherService : ObservableRecipient, IHostedService, IWeatherServi
         Interval = TimeSpan.FromMinutes(5)
     };
 
-    public bool IsWeatherRefreshed { get; set; } = false;
+    private bool _isWeatherRefreshed;
+
+    public bool IsWeatherRefreshed
+    {
+        get => _isWeatherRefreshed;
+        set => SetProperty(ref _isWeatherRefreshed, value);
+    }
 
     /// <summary>
     /// 最近一次获取到的天气信息。
@@ -82,12 +88,16 @@ public class WeatherService : ObservableRecipient, IHostedService, IWeatherServi
 
     private void SettingsOnPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is not nameof(Settings.WeatherIconId))
+        if (e.PropertyName == nameof(Settings.LastWeatherInfo))
         {
-            return;
+            // LastWeatherInfo 的值来自 Settings 缓存；设置页的实时状态靠这个通知刷新。
+            OnPropertyChanged(nameof(LastWeatherInfo));
         }
 
-        LoadWeatherIconTemplate();
+        if (e.PropertyName == nameof(Settings.WeatherIconId))
+        {
+            LoadWeatherIconTemplate();
+        }
     }
 
     private void LoadWeatherIconTemplate()

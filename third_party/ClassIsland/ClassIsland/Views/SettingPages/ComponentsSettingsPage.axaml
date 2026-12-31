@@ -172,10 +172,16 @@
         
         <!-- ROW 1 组件方案管理 -->
         <Grid Grid.Row="1" MaxWidth="{StaticResource SettingsContainerWidth}" ColumnDefinitions="*,Auto">
-            <TextBlock Text="以下组件将显示在主界面上，从组件库拖动组件以添加组件。" 
-                       TextWrapping="Wrap"
-                       VerticalAlignment="Center"
-                       HorizontalAlignment="Left"/>
+            <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                <TextBlock Text="{Binding ViewModel.ComponentUsageSummary}"
+                           TextWrapping="Wrap"
+                           FontWeight="SemiBold"
+                           HorizontalAlignment="Left"/>
+                <TextBlock Text="以下组件将显示在主界面上，从组件库拖动组件以添加组件。"
+                           TextWrapping="Wrap"
+                           VerticalAlignment="Center"
+                           HorizontalAlignment="Left"/>
+            </StackPanel>
             <StackPanel Grid.Column="1" Grid.Row="0" Orientation="Horizontal"
                         HorizontalAlignment="Right"
                         Spacing="2"

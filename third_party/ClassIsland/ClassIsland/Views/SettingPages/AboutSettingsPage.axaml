@@ -1,4 +1,4 @@
-﻿<controls:SettingsPageBase x:Class="ClassIsland.Views.SettingPages.AboutSettingsPage"
+<controls:SettingsPageBase x:Class="ClassIsland.Views.SettingPages.AboutSettingsPage"
       xmlns="https://github.com/avaloniaui"
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
       xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" 
@@ -174,9 +174,16 @@
                         
                     </Image>
                 </Panel>
+                <!-- 横幅是浅色位图，标题始终垫一块深色底，避免深色主题的浅色字直接压在横幅上。 -->
+                <Border Height="92"
+                        VerticalAlignment="Bottom"
+                        HorizontalAlignment="Stretch"
+                        Background="#CC0D1111"
+                        IsHitTestVisible="False" />
                 <Border Margin="12 16 18 0"
                         MaxWidth="{StaticResource SettingsContainerWidth}">
                     <TextBlock FontWeight="Normal"
+                               Foreground="#FFFFFFFF"
                                Text="关于 ClassIsland"
                                VerticalAlignment="Bottom"
                                Theme="{StaticResource TitleTextBlockStyle}"

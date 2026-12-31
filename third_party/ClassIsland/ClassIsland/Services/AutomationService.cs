@@ -205,8 +205,12 @@ public class AutomationService : ObservableRecipient, IAutomationService
     {
         Logger.LogDebug(note == "" ? "写入自动化配置（{}.json）" : "写入自动化配置（{}.json）：{note}",
             SettingsService.Settings.CurrentAutomationConfig, note);
-        ConfigureFileHelper.SaveConfig(CurrentConfigPath, Workflows);
+        ConfigureFileHelper.SaveConfig(ConfigFilePath, Workflows);
     }
+
+    internal string ConfigFilePath => CurrentConfigPath;
+
+    internal byte[] CreateConfigSnapshot() => ConfigureFileHelper.SerializeConfigToUtf8(Workflows);
 
     public void RefreshConfigs()
     {

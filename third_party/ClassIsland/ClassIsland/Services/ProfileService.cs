@@ -226,6 +226,11 @@ public class ProfileService : IProfileService, INotifyPropertyChanged
         SaveConfig(Path.Combine(ProfilePath, filename), Profile);
     }
 
+    internal string ConfigFilePath => Path.Combine(ProfilePath, Path.GetFileName(CurrentProfilePath));
+
+    internal byte[]? CreateConfigSnapshot()
+        => _isProfileLoaded ? ClassIsland.Shared.Helpers.ConfigureFileHelper.SerializeConfigToUtf8(Profile) : null;
+
     private static T DuplicateJson<T>(T o)
     {
         var json = JsonSerializer.Serialize(o);

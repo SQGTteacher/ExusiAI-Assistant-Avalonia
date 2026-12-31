@@ -510,12 +510,15 @@
                                       IsPanelOpened="{Binding ViewModel.IsDetailsShown, Mode=TwoWay}"
                                       IsVisible="{Binding !ViewModel.SettingsService.Settings.IsPluginMarketWarningVisible}">
             <controls1:ListDetailView.TitleElement>
-                <TextBlock Text="插件详细" VerticalAlignment="Center"
+                <TextBlock Text="插件详情" VerticalAlignment="Center"
+                           IsVisible="{Binding ViewModel.PluginListBoxHasItems}"
                            Theme="{StaticResource SubtitleTextBlockStyle}"/>
             </controls1:ListDetailView.TitleElement>
             <controls1:ListDetailView.LeftContent>
                 <Grid RowDefinitions="Auto,*">
                     <StackPanel Grid.Row="0">
+                        <TextBlock Classes="l-instructive" TextWrapping="Wrap" Margin="4 0 4 8"
+                                   Text="这里管理的是 ClassIsland（信息岛）自身的插件。ExusiAI 宿主的扩展请在宿主的「插件管理」中管理。"/>
                         <Grid Margin="4 0">
                             <TextBox Watermark="搜索插件…"
                                      Text="{Binding ViewModel.PluginFilterText, UpdateSourceTrigger=PropertyChanged}"
@@ -573,6 +576,17 @@
                         </DockPanel>
                         <ProgressBar IsVisible="{Binding ViewModel.PluginMarketService.IsLoadingPluginSource}"
                                      IsIndeterminate="True"/>
+                        <controls2:InfoBar Title="无法加载插件源"
+                                           IsClosable="False"
+                                           Severity="Error"
+                                           IsOpen="{Binding ViewModel.PluginMarketService.Exception, Converter={x:Static ObjectConverters.IsNotNull}}"
+                                           Message="{Binding ViewModel.PluginMarketService.Exception.Message}">
+                            <controls2:InfoBar.ActionButton>
+                                <Button Content="重试"
+                                        Click="ButtonBaseRefreshPlugins_OnClick"
+                                        IsEnabled="{Binding ViewModel.PluginMarketService.IsLoadingPluginSource, Converter={StaticResource InvertBooleanConverter}}"/>
+                            </controls2:InfoBar.ActionButton>
+                        </controls2:InfoBar>
                     </StackPanel>
                     <ListBox Grid.Row="1"
                              ItemsSource="{Binding ViewModel.MergedPluginsFiltered.Items}"
@@ -759,67 +773,73 @@
                 </Grid>
             </controls1:ListDetailView.LeftContent>
             <controls1:ListDetailView.RightContent>
-                <Grid>
+                <Grid IsVisible="{Binding ViewModel.PluginListBoxHasItems}">
                     <ci:Emptiable Content="{Binding ViewModel.SelectedPluginInfo}"
-                                      ContentTemplate="{StaticResource PluginDetailDataTemplate}"/>
+                                      ContentTemplate="{StaticResource PluginDetailDataTemplate}">
+                        <ci:Emptiable.EmptyContent>
+                            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="8" Margin="24">
+                                <TextBlock Text="尚未选择插件" FontWeight="Medium" HorizontalAlignment="Center" />
+                                <TextBlock Text="请在左侧选择一个插件，以查看它的说明、设置和错误信息。"
+                                           TextWrapping="Wrap" TextAlignment="Center" Classes="l-instructive" />
+                            </StackPanel>
+                        </ci:Emptiable.EmptyContent>
+                    </ci:Emptiable>
                 </Grid>
             </controls1:ListDetailView.RightContent>
             </controls1:ListDetailView>
             <Border IsVisible="{Binding ViewModel.SettingsService.Settings.IsPluginMarketWarningVisible}">
-            <ScrollViewer>
-                <StackPanel VerticalAlignment="Center"
-                            HorizontalAlignment="Center">
-                    <Grid HorizontalAlignment="Center" ColumnDefinitions="75,Auto,75">
-                        <Image Grid.Column="0" Source="/Assets/AppLogo.png" />
-                        <ci:FluentIcon Grid.Column="1"
-                                         VerticalAlignment="Center"
-                                         Width="25" Height="25"
-                                         FontSize="25"
-                                         Margin="16 0"
-                                         Glyph="&#xE00C;" />
-                        <ci:FluentIcon Grid.Column="2" Glyph="&#xE070;"
-                                       VerticalAlignment="Stretch"
-                                       HorizontalAlignment="Stretch"
-                                       FontSize="75"
-                                       Height="75"
-                                       Width="75" />
-                    </Grid>
-                    <TextBlock Text="插件"
-                               HorizontalAlignment="Center"
-                               TextAlignment="Center"
-                               Margin="0 8 0 0"
-                               Theme="{StaticResource SubtitleTextBlockStyle}" />
-                    <TextBlock Margin="0 6 0 0"
-                               TextAlignment="Center"
-                               HorizontalAlignment="Center"
-                               TextWrapping="Wrap"
-                               Width="320">
-                        <Run Text="欢迎使用插件！插件可以扩展 ClassIsland 的功能，比如添加一个组件，或者和其它软件联动，等等。" />
+                <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel MaxWidth="560" Margin="24" HorizontalAlignment="Center">
+                        <Grid HorizontalAlignment="Center" ColumnDefinitions="75,Auto,75">
+                            <Image Grid.Column="0" Source="/Assets/AppLogo.png" />
+                            <ci:FluentIcon Grid.Column="1"
+                                             VerticalAlignment="Center"
+                                             Width="25" Height="25"
+                                             FontSize="25"
+                                             Margin="16 0"
+                                             Glyph="&#xE00C;" />
+                            <ci:FluentIcon Grid.Column="2" Glyph="&#xE070;"
+                                             VerticalAlignment="Stretch"
+                                             HorizontalAlignment="Stretch"
+                                             FontSize="75"
+                                             Height="75"
+                                             Width="75" />
+                        </Grid>
+                        <TextBlock Text="ClassIsland 插件"
+                                   HorizontalAlignment="Left"
+                                   TextAlignment="Left"
+                                   Margin="0 8 0 0"
+                                   Theme="{StaticResource SubtitleTextBlockStyle}" />
+                        <TextBlock Margin="0 6 0 0"
+                                   TextAlignment="Left"
+                                   HorizontalAlignment="Stretch"
+                                   TextWrapping="Wrap">
+                            <Run Text="欢迎使用插件！插件可以扩展 ClassIsland 的功能，比如添加一个组件，或者和其它软件联动，等等。" />
 
-                    </TextBlock>
-                    <Border Width="320"
-                            Background="{DynamicResource SystemFillColorCautionBackgroundBrush}"
-                            Margin="0 8 0 0"
-                            CornerRadius="4"
-                            Padding="8">
-                        <StackPanel>
-                            <ci:FluentIcon Glyph="&#xF430;"
-                                             Margin="0 0 0 4"
-                                             HorizontalAlignment="Center"/>
-                            <TextBlock TextAlignment="Center"
-                                       HorizontalAlignment="Center"
-                                       TextWrapping="Wrap"
-                                       Text="需要注意，插件可以以 ClassIsland 的身份使用各项系统资源并请求任意权限，还可以自由访问设备上的所有文件。请不要安装来路不明的插件，开发者也无法保证市场所提供的插件都是绝对安全的。ClassIsland 开发团队对使用插件造成的一切后果概不负责。" />
-                        </StackPanel>
-                    </Border>
+                        </TextBlock>
+                        <Border Background="{DynamicResource SystemFillColorCautionBackgroundBrush}"
+                                Margin="0 8 0 0"
+                                CornerRadius="4"
+                                Padding="8">
+                            <StackPanel>
+                                <ci:FluentIcon Glyph="&#xF430;"
+                                                 Margin="0 0 0 4"
+                                                 HorizontalAlignment="Left"/>
+                                <TextBlock TextAlignment="Left"
+                                           HorizontalAlignment="Stretch"
+                                           TextWrapping="Wrap"
+                                           Text="需要注意，插件可以以 ClassIsland 的身份使用各项系统资源并请求任意权限，还可以自由访问设备上的所有文件。请不要安装来路不明的插件，开发者也无法保证市场所提供的插件都是绝对安全的。ClassIsland 开发团队对使用插件造成的一切后果概不负责。" />
+                            </StackPanel>
+                        </Border>
 
-                    <Button HorizontalAlignment="Center"
-                            Margin="0 16 0 0"
-                            Classes="accent"
-                            Click="ButtonAgreePluginNotice_OnClick">
-                        <ci:IconText Glyph="&#xE424;" Text="同意并开始使用插件"/>
-                    </Button>
-                </StackPanel></ScrollViewer>
+                        <Button HorizontalAlignment="Left"
+                                Margin="0 16 0 0"
+                                Classes="accent"
+                                Click="ButtonAgreePluginNotice_OnClick">
+                            <ci:IconText Glyph="&#xE424;" Text="同意并开始使用插件"/>
+                        </Button>
+                    </StackPanel>
+                </ScrollViewer>
             </Border>
         </Grid>
         <Grid IsVisible="{Binding ViewModel.IsInstallingLocalPlugin}">

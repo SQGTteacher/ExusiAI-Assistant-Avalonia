@@ -159,7 +159,7 @@
                                    Classes="custom-titlebar-only"/>
                     </StackPanel>
 
-                    <StackPanel Grid.Column="2" Orientation="Horizontal"
+                    <StackPanel x:Name="TitleBarActions" Grid.Column="2" Orientation="Horizontal"
                                 HorizontalAlignment="Right"
                                 Spacing="8">
                         <Button Classes="accent"

@@ -13,8 +13,15 @@
     <ScrollViewer>
         <StackPanel Classes="settings-container animated-intro">
             <StackPanel>
+                <TextBlock Classes="l-instructive" FontSize="12"
+                           Text="当前显示时间（本地系统时钟 + 时间偏移）"
+                           IsVisible="{Binding !ViewModel.SettingsService.Settings.IsExactTimeEnabled}"/>
+                <TextBlock Classes="l-instructive" FontSize="12"
+                           Text="当前显示时间（时间服务器 + 时间偏移）"
+                           IsVisible="{Binding ViewModel.SettingsService.Settings.IsExactTimeEnabled}"/>
                 <TextBlock Text="{Binding ViewModel.CurrentTime, StringFormat=HH:mm:ss}"
-                           FontSize="36" FontWeight="Medium"/>
+                           FontSize="36" FontWeight="Medium"
+                           FontFamily="JetBrains Mono, Cascadia Mono, Consolas, Menlo, monospace"/>
                 <TextBlock Text="{Binding ViewModel.CurrentTime, StringFormat={}{0:D}}"
                            Classes="l-instructive"/>
             </StackPanel>
@@ -23,12 +30,12 @@
             <!-- 使用精确时间 -->
             <controls:SettingsExpander IconSource="{ci:FluentIconSource &#xE4C8;}" 
                                         Header="使用精确时间"
-                                        Description="启用后，应用将使用从指定服务器同步的精确时间，而不是使用系统时间。"
+                                        Description="关闭时使用本机系统时钟；启用后改用从下方时间服务器同步的服务器时间。两种时间源都会叠加时间偏移。"
                                         IsExpanded="{Binding ViewModel.SettingsService.Settings.IsExactTimeEnabled, Mode=OneWay}">
                 <controls:SettingsExpander.Footer>
                     <ToggleSwitch IsChecked="{Binding ViewModel.SettingsService.Settings.IsExactTimeEnabled, Mode=TwoWay}"/>
                 </controls:SettingsExpander.Footer>
-                <controls:SettingsExpanderItem Content="时间服务器">
+                <controls:SettingsExpanderItem Content="时间服务器（NTP）">
                     <controls:SettingsExpanderItem.Footer>
                         <TextBox VerticalAlignment="Stretch"
                               Text="{Binding ViewModel.SettingsService.Settings.ExactTimeServer}"
@@ -43,19 +50,21 @@
                         <Button Margin="0 6 0 0" 
                                 Grid.Column="0" Grid.Row="3" Grid.ColumnSpan="2"
                                 HorizontalAlignment="Left"
+                                IsVisible="{Binding ViewModel.SettingsService.Settings.IsExactTimeEnabled}"
                                 Click="ButtonSyncTimeNow_OnClick">
                             <ci:IconText Glyph="&#xE0B5;" Text="立即同步"/>
                         </Button>
                     </controls:SettingsExpanderItem.Footer>
                     <TextBlock Margin="0 6 0 0" Text="{Binding ViewModel.ExactTimeService.SyncStatusMessage}"
-                               TextWrapping="Wrap"/>
+                               TextWrapping="Wrap"
+                               IsVisible="{Binding ViewModel.SettingsService.Settings.IsExactTimeEnabled}"/>
                 </controls:SettingsExpanderItem>
             </controls:SettingsExpander>
             
             <!-- 时间偏移 -->
             <controls:SettingsExpander IconSource="{ci:FluentIconSource &#xE4C4;}" 
                                         Header="时间偏移"
-                                        Description="设定课程时间与实际时间的偏移值。增大偏移以抵消铃声提前，减小偏移以抵消铃声滞后。"
+                                        Description="设置显示时间相对时间源的偏移，单位为秒。正数使显示时间提前，负数使显示时间延后。"
                                         IsExpanded="True">
                 <controls:SettingsExpander.Footer>
                     <ci:Field Suffix="秒">

@@ -58,7 +58,13 @@ public class ThemeService : IHostedService, IThemeService
     {
         nativeThemeMode = themeMode;
         nativePrimary = primary;
-        ApplyTheme(hostThemeMode ?? themeMode, hostThemeMode.HasValue ? hostPrimary : primary);
+        if (hostThemeMode.HasValue)
+        {
+            // 嵌入时由宿主统一决定生效主题。这里只记录 ClassIsland 自己的偏好，
+            // 待以后独立运行时再用；不要在嵌入期间重新写主题/强调色。
+            return;
+        }
+        ApplyTheme(themeMode, primary);
     }
 
     private void ApplyTheme(int themeMode, Color? primary)

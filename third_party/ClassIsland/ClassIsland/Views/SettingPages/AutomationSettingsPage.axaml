@@ -303,10 +303,23 @@
                                                    StickerSource="avares://ClassIsland/Assets/HoYoStickers/光辉矢愿_瞄准.png"
                                                    StickerToolTip="光辉矢愿_瞄准"
                                                    FallbackIcon="{ci:FluentIconSource &#xEEF1;, FontSize=75}"/>
+                                <TextBlock Text="当前自动化方案为空。请点击上方的「添加自动化」创建第一条规则。"
+                                           Margin="0 8 0 0"
+                                           MaxWidth="360" TextWrapping="Wrap" TextAlignment="Center"
+                                           HorizontalAlignment="Center"
+                                           IsVisible="{Binding !ViewModel.AutomationService.Workflows.Count}"/>
                                 <TextBlock Text="在左侧选择或添加一个自动化，然后在此处进行设置。"
                                            Margin="0 8 0 0"
-                                           HorizontalAlignment="Center"/>
-                                <Button Margin="0 16 0 0"
+                                           MaxWidth="360" TextWrapping="Wrap" TextAlignment="Center"
+                                           HorizontalAlignment="Center"
+                                           IsVisible="{Binding !!ViewModel.AutomationService.Workflows.Count}"/>
+                                <Button Margin="0 12 0 0"
+                                        HorizontalAlignment="Center"
+                                        Classes="accent"
+                                        Command="{Binding $parent[local:AutomationSettingsPage].AddWorkflowCommand}">
+                                    <ci:IconText Glyph="&#xE00D;" Text="添加自动化" />
+                                </Button>
+                                <Button Margin="0 8 0 0"
                                         HorizontalAlignment="Center"
                                         Command="{x:Static ci:UriNavigationCommands.UriNavigationCommand}"
                                         CommandParameter="https://docs.classisland.tech/app/automation.html"
@@ -330,24 +343,10 @@
 
 
         <!--  自动化使用须知  -->
-        <ScrollViewer IsVisible="{Binding ViewModel.SettingsService.Settings.IsAutomationWarningVisible}">
-            <StackPanel Classes="animated-intro">
-                <StackPanel.Styles>
-                    <Style Selector=":is(Layoutable)">
-                        <Setter Property="VerticalAlignment" Value="Center" />
-                        <Setter Property="HorizontalAlignment" Value="Center" />
-                    </Style>
-                    <Style Selector=":is(ContentControl)">
-                        <Setter Property="VerticalContentAlignment" Value="Center" />
-                        <Setter Property="HorizontalContentAlignment" Value="Center" />
-                    </Style>
-                    <Style Selector="TextBlock">
-                        <Setter Property="TextAlignment" Value="Center" />
-                        <Setter Property="HorizontalAlignment" Value="Center" />
-                        <Setter Property="TextWrapping" Value="WrapWithOverflow" />
-                    </Style>
-                </StackPanel.Styles>
-                <Grid ColumnDefinitions="75,Auto,75">
+        <ScrollViewer IsVisible="{Binding ViewModel.SettingsService.Settings.IsAutomationWarningVisible}"
+                      HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Classes="animated-intro" MaxWidth="560" Margin="24" HorizontalAlignment="Center">
+                <Grid ColumnDefinitions="75,Auto,75" HorizontalAlignment="Center">
                     <Image Source="/Assets/AppLogo.png" />
                     <ci:FluentIcon Grid.Column="1"
                                    Width="25"
@@ -363,13 +362,19 @@
                 </Grid>
                 <TextBlock Margin="0 8 0 0"
                            Text="自动化"
+                           HorizontalAlignment="Left"
+                           TextAlignment="Left"
                            Theme="{StaticResource SubtitleTextBlockStyle}" />
                 <TextBlock Margin="0 10 0 0"
+                           TextAlignment="Left"
+                           HorizontalAlignment="Stretch"
+                           TextWrapping="Wrap"
                            xml:space="preserve" LineSpacing="4">
 　欢迎使用自动化！
 　自动化可以使 ClassIsland 根据条件自动作出行动，
 　比如修改应用设置、打开应用，等等。</TextBlock>
                 <Button Margin="0 15"
+                        HorizontalAlignment="Left"
                         Command="{x:Static ci:UriNavigationCommands.UriNavigationCommand}"
                         CommandParameter="https://docs.classisland.tech/app/automation.html"
                         Theme="{StaticResource TransparentButton}"
@@ -379,18 +384,22 @@
                                  Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" />
                 </Button>
                 <Border Padding="10 10 10 14"
+                        HorizontalAlignment="Stretch"
                         Background="{DynamicResource SystemFillColorCautionBackgroundBrush}"
                         CornerRadius="4">
                     <StackPanel Spacing="-7">
                         <ci:IconText Glyph="&#xF430;"
+                                     HorizontalAlignment="Left"
                                      Text="警告" />
-                        <TextBlock xml:space="preserve" LineSpacing="3">
+                        <TextBlock xml:space="preserve" LineSpacing="3"
+                                   TextAlignment="Left" HorizontalAlignment="Stretch" TextWrapping="Wrap">
 自动化允许自动修改 ClassIsland 的各项设置，并调用
 　外部程序，可能有一定安全风险。
 　不当的自动化编写可能对正常教学造成影响，请勿滥用。</TextBlock>
                     </StackPanel>
                 </Border>
                 <Button Margin="0 20 0 0"
+                        HorizontalAlignment="Left"
                         Classes="accent"
                         Command="{Binding $parent[local:AutomationSettingsPage].AgreeAutomationNoticeCommand}">
                     <ci:IconText Glyph="&#xE424;"

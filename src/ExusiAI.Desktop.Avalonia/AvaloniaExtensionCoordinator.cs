@@ -5,16 +5,36 @@ using Microsoft.Extensions.Logging;
 
 namespace ExusiAI.Desktop.Avalonia;
 
+/// <summary>运行时中可供宿主挂载的一个 Running 实例快照；身份由真实实例引用判定，不只看包 ID。</summary>
+internal sealed record AvaloniaContributionOffer(string PackageId, IExusiAIPlugin Instance, IAvaloniaExtension Extension);
+
+/// <summary>宿主窗口的贡献接收契约。真实窗口实现它；执行级测试可用隔离宿主注入失败、冲突与计数。</summary>
+internal interface IAvaloniaContributionHost
+{
+    bool AddPluginPage(string packageId, AvaloniaPageContribution contribution);
+    bool AddPluginTrayCommands(string packageId, IReadOnlyList<AvaloniaTrayCommand> commands);
+    void RemovePluginPages(string packageId);
+    void RemovePluginTrayCommands(string packageId);
+}
+
+/// <summary>可读取当前 Running 实例并通知变化的来源；生产适配 ExtensionRuntime，测试可控制调度空档内的代次变化。</summary>
+internal interface IAvaloniaContributionSource
+{
+    IReadOnlyList<AvaloniaContributionOffer> SnapshotRunning();
+    event EventHandler? Changed;
+}
+
 /// <summary>
 /// 把 Avalonia 插件贡献同步到外壳：插件进入 Running 时挂载页面与托盘命令，
 /// 停止/崩溃/禁用时摘除。导航因此反映运行时真实状态，而不是配置文件里的意愿。
 /// </summary>
 internal sealed class AvaloniaExtensionCoordinator : IDisposable
 {
-    private readonly MainWindow window;
-    private readonly ExtensionRuntime runtime;
+    private readonly IAvaloniaContributionHost window;
+    private readonly IAvaloniaContributionSource runtime;
     private readonly ILogger logger;
-    private readonly HashSet<string> attached = new(StringComparer.OrdinalIgnoreCase);
+    // 记录实际挂载的实例身份，而不只是包 ID：同 ID 快速停启会产生新实例，旧页/旧命令必须先摘掉。
+    private readonly Dictionary<string, IExusiAIPlugin> attached = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>页面已挂上、但托盘菜单当时还建不出来（TrayIcon 未就绪）的插件，留待下一轮重试。</summary>
     private readonly HashSet<string> pendingTray = new(StringComparer.OrdinalIgnoreCase);
@@ -22,14 +42,46 @@ internal sealed class AvaloniaExtensionCoordinator : IDisposable
     private bool disposed;
 
     public AvaloniaExtensionCoordinator(MainWindow window, ExtensionRuntime runtime, ILogger logger)
+        : this(window, new RuntimeContributionSource(runtime), logger)
     {
-        this.window = window;
-        this.runtime = runtime;
-        this.logger = logger;
+    }
+
+    /// <summary>隔离宿主入口：同一同步引擎，不依赖真实窗口或磁盘插件加载即可注入调度空档和失败。</summary>
+    internal AvaloniaExtensionCoordinator(IAvaloniaContributionHost window, IAvaloniaContributionSource runtime, ILogger logger)
+    {
+        this.window = window ?? throw new ArgumentNullException(nameof(window));
+        this.runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
+        this.logger = logger ?? throw new ArgumentNullException(nameof(logger));
         // 保存委托实例才能解订阅：lambda 每次都是新对象，-= 永远匹配不上。
         entriesChangedHandler = (_, _) => global::Avalonia.Threading.Dispatcher.UIThread.Post(Synchronize);
-        runtime.EntriesChanged += entriesChangedHandler;
+        runtime.Changed += entriesChangedHandler;
         Synchronize();
+    }
+
+    internal void SynchronizeForTests() => Synchronize();
+
+    private sealed class RuntimeContributionSource : IAvaloniaContributionSource
+    {
+        private readonly ExtensionRuntime runtime;
+
+        public RuntimeContributionSource(ExtensionRuntime runtime) => this.runtime = runtime;
+
+        public event EventHandler? Changed
+        {
+            add => runtime.EntriesChanged += value;
+            remove => runtime.EntriesChanged -= value;
+        }
+
+        public IReadOnlyList<AvaloniaContributionOffer> SnapshotRunning()
+        {
+            var running = new List<AvaloniaContributionOffer>();
+            foreach (var entry in runtime.Entries)
+            {
+                if (entry.State == PackageState.Running && entry.Instance is IExusiAIPlugin instance && instance is IAvaloniaExtension extension)
+                    running.Add(new AvaloniaContributionOffer(entry.Package.Manifest.Id, instance, extension));
+            }
+            return running;
+        }
     }
 
     /// <summary>
@@ -45,11 +97,13 @@ internal sealed class AvaloniaExtensionCoordinator : IDisposable
         }
 
         disposed = true;
-        runtime.EntriesChanged -= entriesChangedHandler;
-        foreach (var packageId in attached)
+        runtime.Changed -= entriesChangedHandler;
+        foreach (var packageId in attached.Keys.ToArray())
         {
-            window.RemovePluginPages(packageId);
-            window.RemovePluginTrayCommands(packageId);
+            try { window.RemovePluginPages(packageId); }
+            catch (Exception exception) { logger.LogWarning(exception, "Removing pages from {PackageId} during coordinator disposal failed.", packageId); }
+            try { window.RemovePluginTrayCommands(packageId); }
+            catch (Exception exception) { logger.LogWarning(exception, "Removing tray commands from {PackageId} during coordinator disposal failed.", packageId); }
         }
 
         attached.Clear();
@@ -64,39 +118,46 @@ internal sealed class AvaloniaExtensionCoordinator : IDisposable
             return;
         }
 
-        var running = new Dictionary<string, ExtensionRuntimeEntry>(StringComparer.OrdinalIgnoreCase);
-        foreach (var entry in runtime.Entries)
+        var running = new Dictionary<string, AvaloniaContributionOffer>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in runtime.SnapshotRunning())
         {
-            if (entry.State == PackageState.Running && entry.Instance is IAvaloniaExtension)
-            {
-                running[entry.Package.Manifest.Id] = entry;
-            }
+            if (entry.Instance is not null && entry.Extension is not null)
+                running[entry.PackageId] = entry;
         }
 
-        foreach (var packageId in attached.Where(id => !running.ContainsKey(id)).ToArray())
+        foreach (var (packageId, attachedInstance) in attached.ToArray())
         {
-            window.RemovePluginPages(packageId);
-            window.RemovePluginTrayCommands(packageId);
+            if (running.TryGetValue(packageId, out var current) && ReferenceEquals(current.Instance, attachedInstance))
+                continue;
+            // 同 ID 的新实例不能复用旧页面/托盘闭包：先完整摘旧，再在下方挂新。
+            RemoveContributions(packageId);
             attached.Remove(packageId);
             pendingTray.Remove(packageId);
         }
 
-        foreach (var (packageId, entry) in running.Where(pair => !attached.Contains(pair.Key)).ToArray())
+        foreach (var (packageId, entry) in running.Where(pair => !attached.TryGetValue(pair.Key, out var existing) || !ReferenceEquals(existing, pair.Value.Instance)).ToArray())
         {
+            var extension = entry.Extension;
+            var rollbackNeeded = false;
             try
             {
-                var extension = (IAvaloniaExtension)entry.Instance!;
                 var pages = extension.GetPages();
                 foreach (var page in pages)
                 {
-                    window.AddPluginPage(packageId, page.Tag, page.Title, page.IconSymbol, page.CreateView);
+                    rollbackNeeded = true;
+                    if (!window.AddPluginPage(packageId, page))
+                        throw new InvalidOperationException($"页面路由 {page.Tag} 冲突或无效，拒绝部分挂载。");
                 }
 
+                rollbackNeeded = true;
                 var trayAttached = window.AddPluginTrayCommands(packageId, extension.GetTrayCommands());
-                attached.Add(packageId);
+                // 读运行时最新状态再确认：挂载期间被停用/换实例的旧贡献不能留到下一次回调。
+                if (!runtime.SnapshotRunning().Any(candidate => ReferenceEquals(candidate.Instance, entry.Instance)))
+                    throw new InvalidOperationException("插件在贡献挂载期间已停止或被替换。");
+                attached[packageId] = entry.Instance!;
                 if (!trayAttached)
                 {
-                    // 托盘图标可能还没建好。旧实现忽略这个返回值，页面上去了、托盘项却永久丢失。
+                    // 托盘图标可能还没建好，下一轮只重试托盘；旧页已经完整归属当前实例。
                     pendingTray.Add(packageId);
                 }
 
@@ -106,26 +167,17 @@ internal sealed class AvaloniaExtensionCoordinator : IDisposable
             }
             catch (Exception exception)
             {
-                // 必须回滚：页面一旦挂进导航却不进 attached，移除段就永远不会清理它，
-                // 而它的工厂闭包还会钉住插件程序集，使可回收 AssemblyLoadContext 卸载不掉。
-                try
-                {
-                    window.RemovePluginPages(packageId);
-                    window.RemovePluginTrayCommands(packageId);
-                }
-                catch (Exception rollbackException)
-                {
-                    logger.LogWarning(rollbackException, "Rolling back contributions from {PackageId} failed.", packageId);
-                }
-
-                logger.LogError(exception, "Avalonia contributions from {PackageId} were rejected.", packageId);
+                if (rollbackNeeded) RemoveContributions(packageId);
+                pendingTray.Remove(packageId);
+                logger.LogError(exception, "Avalonia contributions from {PackageId} were rejected and rolled back.", packageId);
             }
         }
 
         // 托盘项延迟重试：只对这一轮真正需要的插件重跑，成功即移出待办。
         foreach (var packageId in pendingTray.ToArray())
         {
-            if (!running.TryGetValue(packageId, out var entry) || entry.Instance is not IAvaloniaExtension extension)
+            if (!running.TryGetValue(packageId, out var entry) || entry.Extension is not { } extension
+                || !attached.TryGetValue(packageId, out var mounted) || !ReferenceEquals(mounted, entry.Instance))
             {
                 pendingTray.Remove(packageId);
                 continue;
@@ -140,9 +192,18 @@ internal sealed class AvaloniaExtensionCoordinator : IDisposable
             }
             catch (Exception exception)
             {
-                pendingTray.Remove(packageId);
-                logger.LogWarning(exception, "Retrying tray commands for {PackageId} failed.", packageId);
+                // 页面已经归属当前 Running 实例；托盘获取只是瞬时失败时不能丢弃待办，否则之后再无事件就永不补挂。
+                // 保留 pendingTray，等下一次真实运行状态通知再重试；不在 catch 内循环，避免永久坏插件占满调度。
+                logger.LogWarning(exception, "Retrying tray commands for {PackageId} failed; keeping it pending for the next notification.", packageId);
             }
         }
+    }
+
+    private void RemoveContributions(string packageId)
+    {
+        try { window.RemovePluginPages(packageId); }
+        catch (Exception exception) { logger.LogWarning(exception, "Removing plugin pages for {PackageId} failed.", packageId); }
+        try { window.RemovePluginTrayCommands(packageId); }
+        catch (Exception exception) { logger.LogWarning(exception, "Removing plugin tray commands for {PackageId} failed.", packageId); }
     }
 }

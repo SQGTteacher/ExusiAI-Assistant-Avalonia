@@ -92,10 +92,14 @@ public partial class App : AppBase, IAppHost
     private bool _isStartedCompleted = false;
     private bool _embeddedPlatformInitialized;
     private bool _embeddedSessionSuspended;
+    private bool _embeddedRecoveryWindowOpen;
+    private bool _embeddedHostShutdownRequested;
     private bool _embeddedLifecycleBaselineCaptured;
     private IReadOnlyList<ServiceDescriptor>? _embeddedServiceDescriptors;
     private EventHandler? _embeddedPersistentAppStarted;
     private EventHandler? _embeddedPersistentAppStopping;
+    private IDisposable? _embeddedConfigWriteFreeze;
+    private volatile bool _embeddedAsyncStateSaveActive;
 
     public int EmbeddedServiceGeneration { get; private set; }
     public bool IsEmbeddedServiceHostActive => IAppHost.Host is not null;
@@ -672,7 +676,8 @@ public partial class App : AppBase, IAppHost
             }
         }
         // 恢复模式
-        if (EmbeddedOptions is null && ApplicationCommand.Recovery)
+        // 嵌入宿主重启后同样要能进入恢复模式（StorageSettingsPage 的“恢复备份”依赖它）。
+        if (ApplicationCommand.Recovery)
         {
             Logger?.LogInformation("进入恢复模式");
             if (File.Exists(startupCountFilePath))
@@ -681,7 +686,13 @@ public partial class App : AppBase, IAppHost
             }
             
             var recoveryWindow = new RecoveryWindow();
+            if (EmbeddedOptions is not null)
+            {
+                _embeddedRecoveryWindowOpen = true;
+            }
             recoveryWindow.Show();
+            // 只消费一次：恢复模式入口已经弹出。后续若再次 StartSessionAsync，不能重复弹它。
+            ApplicationCommand.Recovery = false;
             transaction.Finish();
             return;
         }
@@ -703,6 +714,22 @@ public partial class App : AppBase, IAppHost
         spanProcessUpdate.Finish();
 
         FileFolderService.CreateFolders();
+        try
+        {
+            var configRecovery = new ConfigGenerationStore(CommonDirectories.AppRootFolderPath).Recover();
+            if (configRecovery.State == ConfigGenerationRecoveryState.Failed)
+                throw new InvalidOperationException(configRecovery.Message ?? "配置文件代恢复失败。", configRecovery.Exception);
+            if (configRecovery.State != ConfigGenerationRecoveryState.NothingToRecover)
+                Logger?.LogWarning("配置代恢复 {}：{}", configRecovery.State, configRecovery.Message);
+        }
+        catch (InvalidOperationException)
+        {
+            throw;
+        }
+        catch (Exception recoveryException)
+        {
+            throw new InvalidOperationException("配置文件代恢复失败，已停止启动以保留现场。", recoveryException);
+        }
         // Embedded mode has its own isolated data root, but queued packages are
         // still installed by ClassIsland itself on the next host startup.
         // The embedded process reuses plugin instances and registry descriptors
@@ -1246,6 +1273,15 @@ public partial class App : AppBase, IAppHost
     /// </summary>
     public override void Stop()
     {
+        if (EmbeddedOptions is not null)
+        {
+            // 嵌入时进程和 Avalonia 生命周期归 ExusiAI 宿主所有。上游页面里的“退出”
+            // （例如 RefreshingSettingsPage）绝不能把整个宿主一起关掉；真正的退出由
+            // 宿主自己的托盘/关闭流程负责，ClassIsland 只有 Restart 会走宿主重启。
+            Logger?.LogWarning("Ignored ClassIsland.App.Stop() in embedded mode; the host owns the process lifetime.");
+            return;
+        }
+
         if (CurrentLifetime == ClassIsland.Core.Enums.ApplicationLifetime.Stopping)
         {
             return;
@@ -1253,47 +1289,376 @@ public partial class App : AppBase, IAppHost
         _ = Dispatcher.UIThread.InvokeAsync<Task>(() => StopSessionAsync(shutdownAvalonia: true));
     }
 
-    public Task SuspendEmbeddedAsync()
+    public async Task SuspendEmbeddedAsync()
     {
         if (EmbeddedOptions is null)
             throw new InvalidOperationException("Only an embedded application can suspend its service session.");
         if (_embeddedSessionSuspended)
-            return Task.CompletedTask;
-        return StopSessionAsync(shutdownAvalonia: false);
+            return;
+        if (CurrentLifetime >= ClassIsland.Core.Enums.ApplicationLifetime.StartingOnline && CurrentLifetime != ClassIsland.Core.Enums.ApplicationLifetime.Stopping)
+        {
+            // 可撤销预存：失败直接抛给宿主，生命周期、页面、计时器和服务都保持可重试；成功则持有写入冻结，
+            // 随后的 StopSessionAsync 接续这份冻结，不再次提交同一代。
+            await SaveEmbeddedStateForRestartAsync(CancellationToken.None).ConfigureAwait(true);
+        }
+        await StopSessionAsync(shutdownAvalonia: false);
     }
+
+    /// <summary>
+    /// 宿主重启的预提交：按严格挂起的同一顺序保存运行中会话的状态，但保持生命周期、服务、
+    /// 计时器和窗口全部可用。任何一部分保存失败都会汇总抛给宿主，此时申请者可取消继任
+    /// 进程并继续使用当前应用；全部成功后才允许宿主发出不可回滚的提交回执。
+    /// </summary>
+    public void SaveEmbeddedStateForRestart()
+    {
+        if (_embeddedAsyncStateSaveActive)
+            throw new InvalidOperationException("异步整代保存正在进行；不能并行提交另一代。");
+        if (EmbeddedOptions is null)
+            throw new InvalidOperationException("Only an embedded application can save restart state.");
+        if (CurrentLifetime == ClassIsland.Core.Enums.ApplicationLifetime.Stopping)
+            throw new InvalidOperationException("The embedded session is already stopping and cannot accept a restart save.");
+        if (_embeddedSessionSuspended || CurrentLifetime < ClassIsland.Core.Enums.ApplicationLifetime.StartingOnline)
+            return;
+        // 已经由停机准备确认并冻结的同一代快照直接复用，不能在挂起/退出时再次提交。
+        if (_embeddedConfigWriteFreeze is not null)
+            return;
+
+        ReleaseEmbeddedStateAfterCancelledRestartSave();
+        var freeze = SaveEmbeddedStateCore("重启前", out var errors);
+        if (errors.Count > 0 || freeze is null)
+        {
+            freeze?.Dispose();
+            if (errors.Count == 0)
+                errors.Add(new InvalidOperationException("重启前保存 ClassIsland 状态失败：没有可保存的配置。"));
+            throw new AggregateException("重启前严格保存 ClassIsland 状态失败。", errors);
+        }
+        _embeddedConfigWriteFreeze = freeze;
+    }
+
+    /// <summary>
+    /// 可等待的整代预存：UI 上下文只采集四项快照，写冻结等待与正式原子提交让出 UI 线程。
+    /// 等待期间任何同步预存/停止都明确失败，不能并行提交；取消只撤销尚未成功取得许可的本次登记。
+    /// </summary>
+    public async Task SaveEmbeddedStateForRestartAsync(CancellationToken cancellationToken)
+    {
+        if (EmbeddedOptions is null)
+            throw new InvalidOperationException("Only an embedded application can save restart state.");
+        if (CurrentLifetime == ClassIsland.Core.Enums.ApplicationLifetime.Stopping)
+            throw new InvalidOperationException("The embedded session is already stopping and cannot accept a restart save.");
+        if (_embeddedSessionSuspended || CurrentLifetime < ClassIsland.Core.Enums.ApplicationLifetime.StartingOnline)
+            return;
+        if (_embeddedConfigWriteFreeze is not null)
+            return;
+        if (_embeddedAsyncStateSaveActive)
+            throw new InvalidOperationException("另一轮异步整代保存尚未完成，不能重复提交。");
+        _embeddedAsyncStateSaveActive = true;
+        try
+        {
+            ReleaseEmbeddedStateAfterCancelledRestartSave();
+            var (freeze, errors) = await SaveEmbeddedStateCoreAsync("重启前", cancellationToken).ConfigureAwait(true);
+            if (errors.Count > 0 || freeze is null)
+            {
+                freeze?.Dispose();
+                if (errors.Count == 0) errors.Add(new InvalidOperationException("重启前保存 ClassIsland 状态失败：没有可保存的配置。"));
+                throw new AggregateException("重启前严格保存 ClassIsland 状态失败。", errors);
+            }
+            _embeddedConfigWriteFreeze = freeze;
+        }
+        finally { _embeddedAsyncStateSaveActive = false; }
+    }
+
+    private async Task<(IDisposable? Freeze, List<Exception> Errors)> SaveEmbeddedStateCoreAsync(
+        string prefix, CancellationToken cancellationToken)
+    {
+        var errors = new List<Exception>();
+        var host = IAppHost.Host;
+        if (host is null)
+        {
+            errors.Add(new InvalidOperationException(prefix + "保存失败：ClassIsland 服务容器不可用。"));
+            return (null, errors);
+        }
+        var settings = host.Services.GetService<SettingsService>();
+        var automation = host.Services.GetService<IAutomationService>() as AutomationService;
+        var profile = host.Services.GetService<IProfileService>() as ProfileService;
+        var components = host.Services.GetService<IComponentsService>() as ComponentsService;
+        var targets = new List<(string Part, Func<string> GetPath, Func<byte[]?> Snapshot)>();
+        if (settings is not null) targets.Add(("应用设置", () => settings.ConfigFilePath, () => settings.CreateConfigSnapshot()));
+        else errors.Add(new InvalidOperationException(prefix + "保存 应用设置 失败：SettingsService 不可用。"));
+        if (automation is not null) targets.Add(("自动化", () => automation.ConfigFilePath, () => automation.CreateConfigSnapshot()));
+        else errors.Add(new InvalidOperationException(prefix + "保存 自动化 失败：AutomationService 不可用。"));
+        if (profile is not null) targets.Add(("档案", () => profile.ConfigFilePath, () => profile.CreateConfigSnapshot()));
+        else errors.Add(new InvalidOperationException(prefix + "保存 档案 失败：ProfileService 不可用。"));
+        if (components is not null) targets.Add(("组件", () => components.ConfigFilePath, () => components.CreateConfigSnapshot()));
+        else errors.Add(new InvalidOperationException(prefix + "保存 组件 失败：ComponentsService 不可用。"));
+        if (errors.Count > 0) return (null, errors);
+
+        var pathsByPart = new Dictionary<string, string>(StringComparer.Ordinal);
+        var paths = new List<string>();
+        foreach (var target in targets)
+        {
+            try { var path = target.GetPath(); pathsByPart[target.Part] = path; paths.Add(path); }
+            catch (Exception exception) { errors.Add(new InvalidOperationException(prefix + "保存 " + target.Part + " 失败：" + exception.Message, exception)); }
+        }
+        if (errors.Count > 0) return (null, errors);
+
+        IDisposable? freeze = null;
+        try
+        {
+            freeze = await ConfigureFileHelper.FreezeWritesAsync(paths, cancellationToken).ConfigureAwait(true);
+            cancellationToken.ThrowIfCancellationRequested();
+            var files = new List<ConfigGenerationFile>();
+            foreach (var target in targets)
+            {
+                try
+                {
+                    var content = target.Snapshot();
+                    if (content is null) continue;
+                    files.Add(new ConfigGenerationFile(pathsByPart[target.Part], content));
+                }
+                catch (Exception exception) { errors.Add(new InvalidOperationException(prefix + "保存 " + target.Part + " 失败：" + exception.Message, exception)); }
+            }
+            if (errors.Count > 0 || files.Count == 0)
+            {
+                if (errors.Count == 0) errors.Add(new InvalidOperationException(prefix + "保存 ClassIsland 状态失败：没有可保存的配置。"));
+                return (null, errors);
+            }
+            var appRoot = CommonDirectories.AppRootFolderPath;
+            var commitResult = await Task.Run(() => new ConfigGenerationStore(appRoot).Commit(files)).ConfigureAwait(true);
+            if (!commitResult.Committed) throw new InvalidOperationException("整代提交未返回已提交结果。");
+            if (commitResult.CleanupPending) Logger?.LogWarning("{Prefix}异步保存 ClassIsland 状态代已提交，但清理仍待重试：{Message}", prefix, commitResult.Message);
+            var owned = freeze;
+            freeze = null;
+            return (owned, errors);
+        }
+        catch (Exception exception)
+        {
+            Logger?.LogError(exception, "{Prefix}异步保存 ClassIsland 状态代失败", prefix);
+            errors.Add(new InvalidOperationException(prefix + "保存 ClassIsland 状态失败：" + exception.Message, exception));
+            return (null, errors);
+        }
+        finally { freeze?.Dispose(); }
+    }
+
+    /// <summary>宿主在提交点前取消重启或 SignalCommit 失败时，解除预存成功后的写入冻结并恢复自动保存。</summary>
+    public void ReleaseEmbeddedStateAfterCancelledRestartSave()
+    {
+        var freeze = Interlocked.Exchange(ref _embeddedConfigWriteFreeze, null);
+        freeze?.Dispose();
+    }
+
+    /// <summary>
+    /// 把四项可保存状态固定成一份整代快照并原子提交；成功后返回保持生效的写入冻结，
+    /// 调用方释放冻结前这四项的自动保存不会覆盖已校验的新代。失败时已整代回滚（或保留恢复日志）。
+    /// </summary>
+    private IDisposable? SaveEmbeddedStateCore(string prefix, out List<Exception> errors)
+    {
+        errors = new List<Exception>();
+        var host = IAppHost.Host;
+        if (host is null)
+        {
+            errors.Add(new InvalidOperationException($"{prefix}保存失败：ClassIsland 服务容器不可用。"));
+            return null;
+        }
+
+        try
+        {
+            var settings = host.Services.GetService<SettingsService>();
+            var automation = host.Services.GetService<IAutomationService>() as AutomationService;
+            var profile = host.Services.GetService<IProfileService>() as ProfileService;
+            var components = host.Services.GetService<IComponentsService>() as ComponentsService;
+            var targets = new List<(string Part, Func<string> GetPath, Func<byte[]?> Snapshot)>();
+            if (settings is not null)
+                targets.Add(("应用设置", () => settings.ConfigFilePath, () => settings.CreateConfigSnapshot()));
+            else
+                errors.Add(new InvalidOperationException($"{prefix}保存 应用设置 失败：SettingsService 不可用。"));
+            if (automation is not null)
+                targets.Add(("自动化", () => automation.ConfigFilePath, () => automation.CreateConfigSnapshot()));
+            else
+                errors.Add(new InvalidOperationException($"{prefix}保存 自动化 失败：AutomationService 不可用。"));
+            if (profile is not null)
+                targets.Add(("档案", () => profile.ConfigFilePath, () => profile.CreateConfigSnapshot()));
+            else
+                errors.Add(new InvalidOperationException($"{prefix}保存 档案 失败：ProfileService 不可用。"));
+            if (components is not null)
+                targets.Add(("组件", () => components.ConfigFilePath, () => components.CreateConfigSnapshot()));
+            else
+                errors.Add(new InvalidOperationException($"{prefix}保存 组件 失败：ComponentsService 不可用。"));
+            if (errors.Count > 0)
+                return null;
+
+            var pathsByPart = new Dictionary<string, string>(StringComparer.Ordinal);
+            var paths = new List<string>();
+            foreach (var target in targets)
+            {
+                try
+                {
+                    var path = target.GetPath();
+                    pathsByPart[target.Part] = path;
+                    paths.Add(path);
+                }
+                catch (Exception exception)
+                {
+                    errors.Add(new InvalidOperationException($"{prefix}保存 {target.Part} 失败：{exception.Message}", exception));
+                }
+            }
+            if (errors.Count > 0)
+                return null;
+
+            var freeze = ConfigureFileHelper.FreezeWrites(paths);
+            var committed = false;
+            try
+            {
+                var files = new List<ConfigGenerationFile>();
+                foreach (var target in targets)
+                {
+                    try
+                    {
+                        var content = target.Snapshot();
+                        if (content is null)
+                            continue;
+                        files.Add(new ConfigGenerationFile(pathsByPart[target.Part], content));
+                    }
+                    catch (Exception exception)
+                    {
+                        errors.Add(new InvalidOperationException($"{prefix}保存 {target.Part} 失败：{exception.Message}", exception));
+                    }
+                }
+                if (errors.Count > 0)
+                    return null;
+                if (files.Count == 0)
+                {
+                    errors.Add(new InvalidOperationException($"{prefix}保存 ClassIsland 状态失败：没有可保存的配置。"));
+                    return null;
+                }
+
+                var commitResult = new ConfigGenerationStore(CommonDirectories.AppRootFolderPath).Commit(files);
+                if (!commitResult.Committed)
+                    throw new InvalidOperationException("整代提交未返回已提交结果。");
+                if (commitResult.CleanupPending)
+                    Logger?.LogWarning("{Prefix}保存 ClassIsland 状态代已提交，但清理仍待重试：{Message}", prefix, commitResult.Message);
+                committed = true;
+                return freeze;
+            }
+            catch (Exception exception)
+            {
+                Logger?.LogError(exception, "{Prefix}保存 ClassIsland 状态代失败", prefix);
+                errors.Add(new InvalidOperationException($"{prefix}保存 ClassIsland 状态失败：{exception.Message}", exception));
+                return null;
+            }
+            finally
+            {
+                if (!committed)
+                    freeze.Dispose();
+            }
+        }
+        catch (Exception exception)
+        {
+            Logger?.LogError(exception, "{Prefix}保存 ClassIsland 状态时发生未知错误", prefix);
+            errors.Add(new InvalidOperationException($"{prefix}保存 ClassIsland 状态失败：{exception.Message}", exception));
+            return null;
+        }
+    }
+
+    /// <summary>宿主只读判断会话当前是否已挂起，用于失败回滚时避免恢复用户原本关闭的会话。</summary>
+    public bool IsEmbeddedSessionSuspended => _embeddedSessionSuspended;
+
+    /// <summary>关闭嵌入恢复窗后继续正常启动服务会话，而不是走被嵌入模式忽略的上游 Stop。</summary>
+    public async Task ResumeEmbeddedAfterRecoveryAsync()
+    {
+        if (EmbeddedOptions is null)
+            throw new InvalidOperationException("Only an embedded application can leave recovery mode.");
+        if (_embeddedHostShutdownRequested || !_embeddedRecoveryWindowOpen)
+            return;
+        _embeddedRecoveryWindowOpen = false;
+        try
+        {
+            // Recovery 标记在进入恢复窗时已消费；再次启动不会重复弹出恢复窗。
+            await StartSessionAsync();
+        }
+        catch (Exception exception)
+        {
+            Logger?.LogError(exception, "关闭嵌入恢复窗后启动会话失败");
+            EmbeddedFailure?.Invoke(this, exception);
+        }
+    }
+
+    /// <summary>宿主开始最终停机后，恢复窗关闭只是销毁窗口，绝不能重新启动已经停掉的会话。</summary>
+    public void MarkEmbeddedHostShuttingDown() => _embeddedHostShutdownRequested = true;
+
+    /// <summary>宿主确认系统注销/关机被取消且自身仍在运行后恢复恢复窗入口，避免留下一次性关机标记。</summary>
+    public void ClearEmbeddedHostShutdownRequest() => _embeddedHostShutdownRequested = false;
 
     public async Task StopSessionAsync(bool shutdownAvalonia)
     {
         if (CurrentLifetime == ClassIsland.Core.Enums.ApplicationLifetime.Stopping)
             return;
+        if (_embeddedAsyncStateSaveActive)
+            throw new InvalidOperationException("异步整代预存尚未完成；不能并行拆除服务，现场保持原样，请等待该任务结束后重试。");
 
-        Exception? lifecycleFailure = null;
+        var host = IAppHost.Host;
         var partial = CurrentLifetime < Core.Enums.ApplicationLifetime.StartingOnline;
+        IDisposable? sessionConfigFreeze = null;
+
+        // 关键保存必须在任何不可逆的 Stopping/拆服务之前完成。宿主停机准备阶段确认过的整代快照已持有写入冻结，
+        // 这里直接接续该冻结，不再第二次提交；只有预先没有保存过才自行保存。
+        if (!partial)
+        {
+            var existingFreeze = Interlocked.Exchange(ref _embeddedConfigWriteFreeze, null);
+            if (existingFreeze is not null)
+            {
+                sessionConfigFreeze = existingFreeze;
+            }
+            else
+            {
+                // 两个StopSessionAsync入口都在UI上下文；无预先冻结时也走可等待整代保存，不在这里同步阻塞整段写入。
+                var (saved, saveErrors) = await SaveEmbeddedStateCoreAsync("停止时", CancellationToken.None).ConfigureAwait(true);
+                foreach (var saveError in saveErrors)
+                    Logger?.LogError(saveError, "保存应用会话状态失败");
+                if (saved is null || saveErrors.Count > 0)
+                {
+                    saved?.Dispose();
+                    var failure = new InvalidOperationException("停止会话前未能确认 ClassIsland 状态已整代提交；服务、页面、计时器与修改均保持原样。",
+                        saveErrors.Count == 0 ? null : new AggregateException("保存应用会话状态失败。", saveErrors));
+                    Logger?.LogError(failure, "保存应用会话状态失败，已取消停止以免拆除仍可重试的服务");
+                    if (!shutdownAvalonia) throw failure;
+                    return;
+                }
+                sessionConfigFreeze = saved;
+            }
+        }
+
         CurrentLifetime = ClassIsland.Core.Enums.ApplicationLifetime.Stopping;
         Logger?.LogInformation(shutdownAvalonia ? "正在停止应用" : "正在挂起内嵌应用服务");
-        var host = IAppHost.Host;
+        Exception? lifecycleFailure = null;
+
+        // 从此处开始才是不可逆提交。审计、外部事件订阅者、计时器停止互不连坐，也不得跳过已确认的保存。
+        void RunNonCritical(string name, Action action)
+        {
+            try { action(); }
+            catch (Exception exception) { Logger?.LogError(exception, name + "失败；关键配置已保存，继续清理"); }
+        }
+
+        void RaiseSubscribersIsolated(EventHandler? handlers, string name)
+        {
+            if (handlers is null) return;
+            foreach (var single in handlers.GetInvocationList())
+            {
+                try { ((EventHandler)single)(this, EventArgs.Empty); }
+                catch (Exception exception) { Logger?.LogError(exception, name + "的某个订阅者失败；已隔离并继续保存/清理"); }
+            }
+        }
+
         if (shutdownAvalonia)
-            EmbeddedFinalStopping?.Invoke(this, EventArgs.Empty);
-        try
+            RaiseSubscribersIsolated(EmbeddedFinalStopping, nameof(EmbeddedFinalStopping));
+        RunNonCritical("记录管理审计", () =>
         {
             if (IAppHost.TryGetService<IManagementService>() is { IsManagementEnabled: true, Connection: ManagementServerConnection connection })
-            {
                 connection.LogAuditEvent(AuditEvents.AppExited, new Empty());
-            }
-            AppStopping?.Invoke(this, EventArgs.Empty);
-            if (!partial)
-            {
-                host?.Services.GetService<ILessonsService>()?.StopMainTimer();
-                host?.Services.GetService<SettingsService>()?.SaveSettings("停止当前应用程序。");
-                host?.Services.GetService<IAutomationService>()?.SaveConfig("停止当前应用程序。");
-                host?.Services.GetService<IProfileService>()?.SaveProfile();
-                host?.Services.GetService<IComponentsService>()?.SaveConfig();
-            }
-        }
-        catch (Exception exception)
-        {
-            Logger?.LogError(exception, "保存应用会话时发生错误");
-        }
+        });
+        RaiseSubscribersIsolated(AppStopping, nameof(AppStopping));
+        if (!partial)
+            RunNonCritical("停止课表主计时器", () => host?.Services.GetService<ILessonsService>()?.StopMainTimer());
+
         try
         {
             if (host is not null)
@@ -1334,6 +1699,7 @@ public partial class App : AppBase, IAppHost
                 Logger?.LogError(exception, "释放应用服务时发生错误");
                 lifecycleFailure ??= exception;
             }
+            sessionConfigFreeze?.Dispose();
             if (ReferenceEquals(IAppHost.Host, host))
                 IAppHost.Host = null;
 
@@ -1384,6 +1750,8 @@ public partial class App : AppBase, IAppHost
     public event EventHandler? EmbeddedStarted;
     public event EventHandler? EmbeddedFinalStopping;
     public event EventHandler? EmbeddedRestartRequested;
+    /// <summary>最近一次嵌入模式 Restart() 请求的命令行参数，由宿主在事件里读取。</summary>
+    public string[]? EmbeddedRestartArguments { get; private set; }
 
     public event EventHandler<Exception>? EmbeddedFailure;
 
@@ -1411,6 +1779,8 @@ public partial class App : AppBase, IAppHost
     {
         if (EmbeddedOptions is not null)
         {
+            // 宿主拥有进程，需要自己完成安全退出、释放单实例 Mutex 并以这些参数重新拉起。
+            EmbeddedRestartArguments = parameters;
             EmbeddedRestartRequested?.Invoke(this, EventArgs.Empty);
             return;
         }

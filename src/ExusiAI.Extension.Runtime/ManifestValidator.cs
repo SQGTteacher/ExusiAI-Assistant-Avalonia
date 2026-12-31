@@ -96,4 +96,25 @@ public sealed partial class ManifestValidator
 
         void Add(string code, string message, string field) => errors.Add(new(code, message, field));
     }
+
+    /// <summary>
+    /// 仅供恢复流程识别“结构完整、只是不属于当前宿主版本范围”的遗留候选。
+    /// 仍校验主机版本上下界的语法/关系以及清单其余全部字段；只把与当前版本的比较替换为与自身下界相等，
+    /// 因而绝不能用于安装、启用或正常发现，那些路径仍调用 <see cref="Validate"/>。
+    /// </summary>
+    internal ManifestValidationResult ValidateIgnoringCurrentHostCompatibility(PackageManifest manifest, string packageRoot)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        ArgumentException.ThrowIfNullOrWhiteSpace(packageRoot);
+        if (!SemanticVersion.TryParse(manifest.MinimumHostVersion, out var minimum))
+            return Validate(manifest, packageRoot);
+        if (manifest.MaximumHostVersion is not null)
+        {
+            if (!SemanticVersion.TryParse(manifest.MaximumHostVersion, out var maximum))
+                return Validate(manifest, packageRoot);
+            if (minimum.CompareTo(maximum) > 0)
+                return Validate(manifest, packageRoot);
+        }
+        return Validate(manifest with { MinimumHostVersion = CurrentHostVersion.ToString(), MaximumHostVersion = null }, packageRoot);
+    }
 }

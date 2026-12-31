@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using System.Reactive.Linq;
 using ClassIsland.Core.Abstractions.Services;
 using ClassIsland.Core.ComponentModels;
@@ -79,6 +80,10 @@ public partial class PluginsSettingsPageViewModel : ObservableRecipient
             .ObserveOn(RxApp.MainThreadScheduler)
             .Bind(out _mergedPluginsFiltered)
             .Subscribe();
+
+        ((INotifyCollectionChanged)_mergedPluginsFiltered).CollectionChanged += (_, _) =>
+            PluginListBoxHasItems = _mergedPluginsFiltered.Count > 0;
+        PluginListBoxHasItems = _mergedPluginsFiltered.Count > 0;
 
         OnPropertyChanged(nameof(MergedPluginsFiltered));
     }

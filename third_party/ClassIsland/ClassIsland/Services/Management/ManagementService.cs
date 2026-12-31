@@ -37,6 +37,9 @@ public class ManagementService : IManagementService
 
     public static ManagementService? Instance { get; private set; }
 
+    /// <summary>策略/凭据快照已变化；订阅方必须撤销旧的设置编辑授权并重新验证。</summary>
+    public event EventHandler? AuthorizationConfigChanged;
+
     public static readonly string ManagementPresetPath = Path.Combine(CommonDirectories.AppRootFolderPath, "./ManagementPreset.json");
     public static readonly string ManagementConfigureFolderPath =
         Path.Combine(CommonDirectories.AppDataFolderPath, "Management");
@@ -138,8 +141,17 @@ public class ManagementService : IManagementService
         Policy = LoadConfig<ManagementPolicy>(LocalManagementPolicyPath);
         CredentialConfig = LoadConfig<ManagementCredentialConfig>(LocalManagementCredentialsPath);
 
-        Policy.PropertyChanged += (sender, args) => SaveConfig(LocalManagementPolicyPath, Policy);
-        CredentialConfig.PropertyChanged += (sender, args) => SaveConfig(LocalManagementCredentialsPath, CredentialConfig);
+        Policy.PropertyChanged += (sender, args) =>
+        {
+            SaveConfig(LocalManagementPolicyPath, Policy);
+            AuthorizationConfigChanged?.Invoke(this, EventArgs.Empty);
+        };
+        CredentialConfig.PropertyChanged += (sender, args) =>
+        {
+            SaveConfig(LocalManagementCredentialsPath, CredentialConfig);
+            AuthorizationConfigChanged?.Invoke(this, EventArgs.Empty);
+        };
+        AuthorizationConfigChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public async Task<bool> SetupManagement()
@@ -203,6 +215,8 @@ public class ManagementService : IManagementService
             Logger.LogError(e, "拉取集控清单与策略失败");
         }
 
+        // 新策略对象可能来自 ReloadManagementAsync；无论本轮成功或回滚都要让授权门重新核对当前快照。
+        AuthorizationConfigChanged?.Invoke(this, EventArgs.Empty);
         return true;
     }
 

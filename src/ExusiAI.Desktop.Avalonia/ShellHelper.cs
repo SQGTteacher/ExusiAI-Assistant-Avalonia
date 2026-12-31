@@ -70,4 +70,23 @@ internal static class ShellHelper
             status.IsVisible = true;
         }
     }
+
+    /// <summary>复制文本到剪贴板。失败返回 false，由调用方给出可见反馈。</summary>
+    public static async Task<bool> TryCopyAsync(Control owner, string text)
+    {
+        try
+        {
+            if (TopLevel.GetTopLevel(owner)?.Clipboard is not { } clipboard)
+            {
+                return false;
+            }
+
+            await clipboard.SetTextAsync(text);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
 }

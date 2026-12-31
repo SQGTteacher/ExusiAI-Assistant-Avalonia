@@ -20,12 +20,13 @@ public partial class PrivacySettingsPage : SettingsPageBase
 {
     public SettingsService SettingsService { get; }
 
+    private bool _isSubscribed;
+
     public PrivacySettingsPage(SettingsService settingsService)
     {
         InitializeComponent();
         DataContext = this;
         SettingsService = settingsService;
-        SettingsService.Settings.PropertyChanged += OnSettingsOnPropertyChanged;
     }
 
     private void OnSettingsOnPropertyChanged(object? sender, PropertyChangedEventArgs args)
@@ -47,12 +48,24 @@ public partial class PrivacySettingsPage : SettingsPageBase
 
     private void PrivacySettingsPage_OnLoaded(object sender, RoutedEventArgs e)
     {
+        if (_isSubscribed)
+        {
+            return;
+        }
+
         SettingsService.Settings.PropertyChanged += OnSettingsOnPropertyChanged;
+        _isSubscribed = true;
     }
 
     private void PrivacySettingsPage_OnUnloaded(object sender, RoutedEventArgs e)
     {
+        if (!_isSubscribed)
+        {
+            return;
+        }
+
         SettingsService.Settings.PropertyChanged -= OnSettingsOnPropertyChanged;
+        _isSubscribed = false;
     }
 }
 

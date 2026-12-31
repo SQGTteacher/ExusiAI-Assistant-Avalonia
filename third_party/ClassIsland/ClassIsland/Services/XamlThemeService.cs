@@ -1,17 +1,20 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Markup.Xaml;
 using Avalonia.Markup.Xaml.Styling;
 using Avalonia.Styling;
+using Avalonia.Threading;
 using ClassIsland.Core;
 using ClassIsland.Core.Abstractions.Services;
 using ClassIsland.Core.Helpers;
@@ -30,7 +33,7 @@ using YamlDotNet.Serialization.NamingConventions;
 
 namespace ClassIsland.Services;
 
-public class XamlThemeService : ObservableRecipient, IXamlThemeService
+public class XamlThemeService : ObservableRecipient, IXamlThemeService, IDisposable
 {
     private static readonly FieldInfo? s_stylesAppliedField = typeof(StyledElement).GetField("_stylesApplied", BindingFlags.Instance | BindingFlags.NonPublic);
     
@@ -39,6 +42,14 @@ public class XamlThemeService : ObservableRecipient, IXamlThemeService
     public SettingsService SettingsService { get; }
     private IComponentsService ComponentsService { get; }
     private Styles RootStyles { get; set; } = [];
+    private readonly SemaphoreSlim _themeEnableGate = new(1, 1);
+    private bool _suppressEnabledThemesAutoSave;
+    private bool _persistenceFault;
+    private bool _isDisposed;
+    private Window? _resolvedWindow;
+    private Border? _attachedBorder;
+    private Window? _attachedWindow;
+    private bool _stylesAttached;
 
     public Window? MainWindow { get; set; }
     
@@ -82,8 +93,7 @@ public class XamlThemeService : ObservableRecipient, IXamlThemeService
         {
             EnabledThemes.Add("classisland.fluent");
         }
-        EnabledThemes.CollectionChanged +=
-            (_, _) => ConfigureFileHelper.SaveConfig(EnabledThemesPath, EnabledThemes);
+        EnabledThemes.CollectionChanged += EnabledThemesOnCollectionChanged;
         if (App.ApplicationCommand.Safe)
         {
             return;
@@ -94,64 +104,405 @@ public class XamlThemeService : ObservableRecipient, IXamlThemeService
         //LoadThemeSource();
     }
 
+    /// <summary>由窗体在初始化后调用；只缓存当前窗口真正拥有的资源宿主。</summary>
+    private Border? ResolveStylesHost(Window? window)
+    {
+        if (window is null)
+            return null;
+        if (ResourceLoaderBorder is not null && ReferenceEquals(_resolvedWindow, window))
+            return ResourceLoaderBorder;
+        Border? border = null;
+        try
+        {
+            border = window.FindControl<Border>("ResourceLoaderBorder");
+        }
+        catch (Exception exception)
+        {
+            Logger?.LogWarning(exception, "无法在当前主窗口中查找主题资源宿主");
+        }
+        if (border is not null)
+        {
+            ResourceLoaderBorder = border;
+            _resolvedWindow = window;
+        }
+        return border;
+    }
+
+    /// <summary>测试用：把一个 Border 绑定为指定窗口的主题资源宿主，不触碰真实窗口或用户数据。</summary>
+    internal void SetStylesHostForTests(Border border, Window window)
+    {
+        ResourceLoaderBorder = border;
+        _resolvedWindow = window;
+        MainWindow = window;
+    }
+
     public void LoadAllThemes()
     {
         LoadThemeSource();
 
-        if (App.ApplicationCommand.Safe)
+        if (App.ApplicationCommand.Safe || _isDisposed)
         {
+            _stylesAttached = false;
             return;
         }
-        ResourceLoaderBorder ??= MainWindow?.FindControl<Border>("ResourceLoaderBorder");
-        RootStyles.Clear();
-        ResourceLoaderBorder?.Styles.Remove(RootStyles);
-        s_stylesAppliedField?.SetValue(ResourceLoaderBorder, false); 
-        RootStyles = [];
-        ResourceLoaderBorder?.Styles.Add(RootStyles);
-        var actualSafeAreaPx = 0.0;
-        foreach (var themeInfo in EnabledThemes.Select(x => Themes.FirstOrDefault(y => y.Manifest.Id == x))
-                     .OfType<ThemeInfo>())
+        var window = MainWindow;
+        var border = ResolveStylesHost(window);
+        if (window is null || border is null)
+        {
+            _stylesAttached = false;
+            Logger?.LogWarning("主窗口尚未提供 ResourceLoaderBorder，主题样式不会在挂载前被标记为已应用。");
+            return;
+        }
+
+        var build = BuildThemeStyles(EnabledThemes.ToArray());
+        try
+        {
+            SwapStyles(border, window, build.Styles);
+        }
+        catch (Exception exception)
+        {
+            _stylesAttached = false;
+            Logger?.LogError(exception, "无法挂载主题样式");
+            return;
+        }
+        ApplyThemeStates(build);
+        ActualVerticalSafeAreaPx = build.SafeArea;
+    }
+
+    /// <summary>
+    /// 在 UI 线程上串行执行一次主题启用状态变更。只有全部候选主题离树构建成功并挂到当前资源宿主后
+    /// 才保存启用列表；加载失败不写盘，写盘失败恢复原列表和原 Styles 对象。安全模式或宿主不可用时
+    /// 只保存偏好并报告 PreferenceSaved，绝不报告 Applied。
+    /// </summary>
+    public async Task<XamlThemeChangeResult> SetThemeEnabledAsync(string themeId, bool isEnabled)
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+            throw new InvalidOperationException("只能在 UI 线程上切换 XAML 主题。");
+        if (_isDisposed)
+            return new XamlThemeChangeResult(XamlThemeChangeStatus.Rejected, "主题服务已停止，无法更改主题。");
+        if (!await _themeEnableGate.WaitAsync(0))
+            return new XamlThemeChangeResult(XamlThemeChangeStatus.Busy, "正在应用主题更改，请稍候。");
+
+        try
+        {
+            if (_isDisposed)
+                return new XamlThemeChangeResult(XamlThemeChangeStatus.Rejected, "主题服务已停止，无法更改主题。");
+            var originalThemeIds = EnabledThemes.ToArray();
+            var displayName = Themes.FirstOrDefault(x => x.Manifest.Id == themeId)?.Manifest.Name;
+            if (string.IsNullOrWhiteSpace(displayName) && MergedThemes.TryGetValue(themeId, out var mergedTheme))
+                displayName = mergedTheme.Manifest.Name;
+
+            var previousStyles = RootStyles;
+            var previousBorder = _attachedBorder;
+            var previousWindow = _attachedWindow;
+            var previousAttached = _stylesAttached;
+            var previousSafeArea = ActualVerticalSafeAreaPx;
+            var previousStates = Themes.Select(theme => new ThemeStateSnapshot(theme, theme.IsLoaded, theme.IsError, theme.Error)).ToArray();
+
+            XamlThemeApplyOutcome RestoreOriginal()
+            {
+                try
+                {
+                    if (previousAttached)
+                    {
+                        if (_isDisposed || previousBorder is null || previousWindow is null ||
+                            !ReferenceEquals(previousWindow, MainWindow))
+                            return XamlThemeApplyOutcome.Failure("主题资源宿主已失效，无法恢复原样式。");
+                        SwapStyles(previousBorder, previousWindow, previousStyles);
+                    }
+                    else
+                    {
+                        var currentBorder = _attachedBorder;
+                        if (currentBorder is not null && !ReferenceEquals(RootStyles, previousStyles) &&
+                            currentBorder.Styles.Contains(RootStyles))
+                            currentBorder.Styles.Remove(RootStyles);
+                        RootStyles = previousStyles;
+                        _stylesAttached = false;
+                        _attachedBorder = null;
+                        _attachedWindow = null;
+                        if (currentBorder is not null)
+                            s_stylesAppliedField?.SetValue(currentBorder, false);
+                    }
+                    ActualVerticalSafeAreaPx = previousSafeArea;
+                    foreach (var snapshot in previousStates)
+                    {
+                        snapshot.Theme.IsLoaded = snapshot.IsLoaded;
+                        snapshot.Theme.IsError = snapshot.IsError;
+                        snapshot.Theme.Error = snapshot.Error;
+                    }
+                    return XamlThemeApplyOutcome.Success();
+                }
+                catch (Exception exception)
+                {
+                    return XamlThemeApplyOutcome.Failure("恢复原主题样式失败：" + XamlThemeEnableTransaction.DescribeException(exception), exception);
+                }
+            }
+
+            var deferredReason = (string?)null;
+            if (App.ApplicationCommand.Safe)
+                deferredReason = "当前为安全模式，不会加载或应用主题样式；请在正常启动后再切换。";
+            else if (MainWindow is null || ResolveStylesHost(MainWindow) is null)
+                deferredReason = "主题资源宿主当前不可用，未改动当前样式；正常启动后生效。";
+
+            _suppressEnabledThemesAutoSave = true;
+            try
+            {
+                var result = XamlThemeEnableTransaction.Execute(
+                    originalThemeIds,
+                    themeId,
+                    isEnabled,
+                    string.IsNullOrWhiteSpace(displayName) ? themeId : displayName,
+                    ReplaceEnabledThemes,
+                    ApplyThemesToHost,
+                    PersistEnabledThemes,
+                    RestoreOriginal,
+                    deferredReason);
+
+                if (result.Status is XamlThemeChangeStatus.Applied or XamlThemeChangeStatus.FallbackApplied
+                    or XamlThemeChangeStatus.PreferenceSaved)
+                    _persistenceFault = false;
+                else if (result.Status == XamlThemeChangeStatus.Failed)
+                    _persistenceFault = true;
+                return result;
+            }
+            finally
+            {
+                _suppressEnabledThemesAutoSave = false;
+            }
+        }
+        finally
+        {
+            _themeEnableGate.Release();
+        }
+    }
+
+    private XamlThemeApplyOutcome ApplyThemesToHost(IReadOnlyList<string> themeIds)
+    {
+        if (_isDisposed)
+            return XamlThemeApplyOutcome.Failure("主题服务已停止，未应用样式。");
+        if (App.ApplicationCommand.Safe)
+            return XamlThemeApplyOutcome.Failure("安全模式下禁止应用主题样式。");
+        var window = MainWindow;
+        var border = ResolveStylesHost(window);
+        if (window is null || border is null)
+            return XamlThemeApplyOutcome.Failure("主题资源宿主当前不可用，未应用样式。");
+
+        ThemeBuildResult build;
+        try
+        {
+            build = BuildThemeStyles(themeIds);
+        }
+        catch (Exception exception)
+        {
+            return XamlThemeApplyOutcome.Failure(XamlThemeEnableTransaction.DescribeException(exception), exception);
+        }
+        if (build.Errors.Count > 0)
+        {
+            var first = build.Errors.Values.First();
+            return XamlThemeApplyOutcome.Failure(build.ErrorMessage, first.Exception);
+        }
+
+        try
+        {
+            SwapStyles(border, window, build.Styles);
+        }
+        catch (Exception exception)
+        {
+            return XamlThemeApplyOutcome.Failure("无法挂载主题样式：" + XamlThemeEnableTransaction.DescribeException(exception), exception);
+        }
+        ApplyThemeStates(build);
+        ActualVerticalSafeAreaPx = build.SafeArea;
+        return XamlThemeApplyOutcome.Success();
+    }
+
+    private void PersistEnabledThemes(IReadOnlyList<string> themeIds)
+    {
+        ConfigureFileHelper.SaveConfig(EnabledThemesPath, themeIds.ToArray());
+        _persistenceFault = false;
+    }
+
+    private void EnabledThemesOnCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (_suppressEnabledThemesAutoSave || _isDisposed)
+            return;
+        if (_persistenceFault)
+        {
+            Logger?.LogWarning("主题配置上次保存失败，已暂停自动保存，避免覆盖最后可读的 EnabledThemes.json。");
+            return;
+        }
+        try
+        {
+            PersistEnabledThemes(EnabledThemes.ToArray());
+        }
+        catch (Exception exception)
+        {
+            _persistenceFault = true;
+            Logger?.LogError(exception, "保存主题启用列表失败，已暂停后续自动保存");
+        }
+    }
+
+    private void ReplaceEnabledThemes(IReadOnlyList<string> themeIds)
+    {
+        EnabledThemes.Clear();
+        foreach (var themeId in themeIds)
+            EnabledThemes.Add(themeId);
+    }
+
+    private sealed class ThemeBuildIssue
+    {
+        public ThemeBuildIssue(string themeId, string message, Exception? exception)
+        {
+            ThemeId = themeId;
+            Message = message;
+            Exception = exception;
+        }
+
+        public string ThemeId { get; }
+        public string Message { get; }
+        public Exception? Exception { get; }
+    }
+
+    private sealed class ThemeBuildResult
+    {
+        public Styles Styles { get; } = [];
+        public double SafeArea { get; set; }
+        public HashSet<string> LoadedIds { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, ThemeBuildIssue> Errors { get; } = new(StringComparer.Ordinal);
+
+        public string ErrorMessage => string.Join("；", Errors.Values.Select(issue => issue.Message).Distinct());
+    }
+
+    private sealed class ThemeStateSnapshot
+    {
+        public ThemeStateSnapshot(ThemeInfo theme, bool isLoaded, bool isError, Exception? error)
+        {
+            Theme = theme;
+            IsLoaded = isLoaded;
+            IsError = isError;
+            Error = error;
+        }
+
+        public ThemeInfo Theme { get; }
+        public bool IsLoaded { get; }
+        public bool IsError { get; }
+        public Exception? Error { get; }
+    }
+
+    /// <summary>离树构建候选样式；不修改 RootStyles、Border 或 ThemeInfo 的可见状态。</summary>
+    private ThemeBuildResult BuildThemeStyles(IReadOnlyList<string> themeIds)
+    {
+        var result = new ThemeBuildResult();
+        foreach (var id in themeIds)
+        {
+            if (result.Errors.ContainsKey(id))
+                continue;
+            var theme = Themes.FirstOrDefault(x => x.Manifest.Id == id);
+            if (theme is null)
+            {
+                result.Errors[id] = new ThemeBuildIssue(id, $"找不到已启用的主题“{id}”，无法加载它的样式", null);
+                continue;
+            }
+            try
+            {
+                result.Styles.Add(LoadThemeStyle(theme));
+                result.LoadedIds.Add(id);
+                result.SafeArea = Math.Max(theme.Manifest.VerticalSafeAreaPx, result.SafeArea);
+            }
+            catch (Exception exception)
+            {
+                var name = string.IsNullOrWhiteSpace(theme.Manifest.Name) ? id : theme.Manifest.Name;
+                result.Errors[id] = new ThemeBuildIssue(
+                    id,
+                    $"主题“{name}”加载失败：{XamlThemeEnableTransaction.DescribeException(exception)}",
+                    exception);
+                Logger?.LogError(exception, "无法加载主题样式 {}", id);
+            }
+        }
+        return result;
+    }
+
+    private IStyle LoadThemeStyle(ThemeInfo themeInfo)
+    {
+        if (themeInfo.IsExternal)
+        {
+            var themePath = Path.Combine(themeInfo.Path, "Styles.axaml");
+            Logger.LogInformation("正在从文件加载主题 {}", themePath);
+            var uri = new Uri(Path.GetFullPath(themePath));
+            if (AvaloniaRuntimeXamlLoader.Load(File.ReadAllText(themePath), Assembly.GetExecutingAssembly(), uri: uri) is
+                not Styles styles)
+            {
+                throw new InvalidOperationException($"主题样式文件 {themePath} 的根元素不是 Styles。");
+            }
+            return styles;
+        }
+
+        var themeUri = themeInfo.ThemeUri ?? throw new InvalidOperationException("资源主题必须指定主题 Uri");
+        Logger.LogInformation("正在从资源加载主题 {}", themeUri);
+        return (IStyle)AvaloniaXamlLoader.Load(themeUri);
+    }
+
+    private void SwapStyles(Border border, Window window, Styles styles)
+    {
+        var previous = RootStyles;
+        var hadPrevious = ReferenceEquals(previous, styles) || border.Styles.Contains(previous);
+        if (!ReferenceEquals(previous, styles) && border.Styles.Contains(previous))
+            border.Styles.Remove(previous);
+        try
+        {
+            if (!border.Styles.Contains(styles))
+                border.Styles.Add(styles);
+        }
+        catch
         {
             try
             {
-                if (themeInfo.IsExternal)
-                {
-                    LoadThemeFromFile(Path.Combine(themeInfo.Path, "Styles.axaml"));
-                }
-                else
-                {
-                    LoadThemeFromResource(themeInfo.ThemeUri ?? throw new InvalidOperationException("资源主题必须指定主题 Uri"));
-                }
-                actualSafeAreaPx = Math.Max(themeInfo.Manifest.VerticalSafeAreaPx, actualSafeAreaPx);
-                themeInfo.IsLoaded = true;
+                if (border.Styles.Contains(styles))
+                    border.Styles.Remove(styles);
+                if (!ReferenceEquals(previous, styles) && hadPrevious && !border.Styles.Contains(previous))
+                    border.Styles.Add(previous);
+                s_stylesAppliedField?.SetValue(border, false);
             }
-            catch (Exception e)
+            catch
             {
-                themeInfo.IsError = true;
-                themeInfo.Error = e;
+                // 原始挂载异常优先向上抛出，由事务走原样式/ Fluent 恢复。
             }
+            throw;
         }
 
-        ActualVerticalSafeAreaPx = actualSafeAreaPx;
+        s_stylesAppliedField?.SetValue(border, false);
+        RootStyles = styles;
+        _stylesAttached = true;
+        _attachedBorder = border;
+        _attachedWindow = window;
     }
 
-    private void LoadThemeFromFile(string themePath)
+    private void ApplyThemeStates(ThemeBuildResult build)
     {
-        Logger.LogInformation("正在从文件加载主题 {}", themePath);
-        var uri = new Uri(Path.GetFullPath(themePath));
-        if (AvaloniaRuntimeXamlLoader.Load(File.ReadAllText(themePath), Assembly.GetExecutingAssembly(), uri: uri) is
-            not Styles styles)
+        foreach (var theme in Themes)
         {
-            return;
+            var id = theme.Manifest.Id;
+            build.Errors.TryGetValue(id, out var issue);
+            theme.IsLoaded = issue is null && build.LoadedIds.Contains(id);
+            theme.IsError = issue is not null;
+            theme.Error = issue?.Exception;
         }
-        RootStyles.Add(styles);
     }
-    
-    private void LoadThemeFromResource(Uri uri)
+
+    public void Dispose()
     {
-        Logger.LogInformation("正在从资源加载主题 {}", uri);
-        RootStyles.Add((IStyle)AvaloniaXamlLoader.Load(uri));
+        if (_isDisposed)
+            return;
+        _isDisposed = true;
+        EnabledThemes.CollectionChanged -= EnabledThemesOnCollectionChanged;
+        _stylesAttached = false;
+        _attachedBorder = null;
+        _attachedWindow = null;
+        ResourceLoaderBorder = null;
+        _resolvedWindow = null;
+        MainWindow = null;
+        GC.SuppressFinalize(this);
     }
+
 
     public void LoadThemeSource()
     {

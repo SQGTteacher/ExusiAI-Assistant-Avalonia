@@ -22,20 +22,31 @@
     </controls:SettingsPageBase.Resources>
     <ScrollViewer>
         <StackPanel Classes="settings-container animated-intro">
-            <controls1:IconText Glyph="&#xEF27;" Text="基本" Margin="0 0 0 4" />
+            <Grid ColumnDefinitions="*,Auto">
+                <controls1:IconText Grid.Column="0" Glyph="&#xEF27;" Text="基本" Margin="0 0 0 4" />
+                <Button Grid.Column="1" Content="恢复默认" Theme="{StaticResource TransparentButton}"
+                        HorizontalAlignment="Right" Margin="0 -8 0 0" Padding="8 4"
+                        ToolTip.Tip="恢复基本外观的默认值（缩放、背景颜色与不透明度、圆角、行间隔、分体主界面）"
+                        Click="ButtonResetBasicAppearance_OnClick"/>
+            </Grid>
             <!-- 界面缩放 -->
             <controls2:SettingsExpander IconSource="{controls1:FluentIconSource &#xF4D1;}"
                                         Header="界面缩放"
                                         Description="主界面的缩放大小。">
                 <controls2:SettingsExpander.Footer>
-                    <Slider Width="180" Minimum="0.75" Maximum="2.5"
-                            VerticalAlignment="Center"
-                            Classes="auto-tooltip"
-                            ci:SliderDragTooltipAssist.StringFormat="F2"
-                            Value="{Binding ViewModel.SettingsService.Settings.Scale}"
-                            TickFrequency="0.05"
-                            TickPlacement="None"
-                            IsSnapToTickEnabled="True"/>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Slider Width="130" Minimum="0.75" Maximum="2.5"
+                                VerticalAlignment="Center"
+                                Classes="auto-tooltip"
+                                ci:SliderDragTooltipAssist.StringFormat="F2"
+                                Value="{Binding ViewModel.SettingsService.Settings.Scale}"
+                                TickFrequency="0.05"
+                                TickPlacement="None"
+                                IsSnapToTickEnabled="True"/>
+                        <TextBlock Margin="8 0 0 0" Width="70" VerticalAlignment="Center" TextAlignment="Right"
+                                   FontFamily="JetBrains Mono, Cascadia Mono, Consolas, Menlo, monospace"
+                                   Text="{Binding ViewModel.SettingsService.Settings.Scale, StringFormat='{}{0:0.00} 倍'}"/>
+                    </StackPanel>
                 </controls2:SettingsExpander.Footer>
             </controls2:SettingsExpander>
             
@@ -62,12 +73,18 @@
                                         Header="背景不透明度"
                                         Description="主界面背景的不透明度。">
                 <controls2:SettingsExpander.Footer>
-                    <Slider Width="180" Minimum="0" Maximum="1"
-                            Classes="auto-tooltip"
-                            ci:SliderDragTooltipAssist.StringFormat="F2"
-                            Value="{Binding ViewModel.SettingsService.Settings.Opacity}"
-                            TickFrequency="0.05"
-                            IsSnapToTickEnabled="True"/>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Slider Width="130" Minimum="0" Maximum="1"
+                                VerticalAlignment="Center"
+                                Classes="auto-tooltip"
+                                ci:SliderDragTooltipAssist.StringFormat="F2"
+                                Value="{Binding ViewModel.SettingsService.Settings.Opacity}"
+                                TickFrequency="0.05"
+                                IsSnapToTickEnabled="True"/>
+                        <TextBlock Margin="8 0 0 0" Width="70" VerticalAlignment="Center" TextAlignment="Right"
+                                   FontFamily="JetBrains Mono, Cascadia Mono, Consolas, Menlo, monospace"
+                                   Text="{Binding ViewModel.SettingsService.Settings.Opacity, StringFormat='{}{0:P0}'}"/>
+                    </StackPanel>
                 </controls2:SettingsExpander.Footer>
             </controls2:SettingsExpander>
             
@@ -76,13 +93,18 @@
                                         Header="圆角半径"
                                         Description="主界面圆角半径，调至最大数值时左右边缘为半圆。">
                 <controls2:SettingsExpander.Footer>
-                    <Slider Grid.Row="0" Width="180" Minimum="0" Maximum="20"
-                            Value="{Binding ViewModel.SettingsService.Settings.RadiusX}"
-                            TickFrequency="0.5"
-                            ci:SliderDragTooltipAssist.StringFormat="F1"
-                            Classes="auto-tooltip"
-                            IsSnapToTickEnabled="True"
-                            VerticalAlignment="Center"/>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Slider Grid.Row="0" Width="130" Minimum="0" Maximum="20"
+                                Value="{Binding ViewModel.SettingsService.Settings.RadiusX}"
+                                TickFrequency="0.5"
+                                ci:SliderDragTooltipAssist.StringFormat="F1"
+                                Classes="auto-tooltip"
+                                IsSnapToTickEnabled="True"
+                                VerticalAlignment="Center"/>
+                        <TextBlock Margin="8 0 0 0" Width="70" VerticalAlignment="Center" TextAlignment="Right"
+                                   FontFamily="JetBrains Mono, Cascadia Mono, Consolas, Menlo, monospace"
+                                   Text="{Binding ViewModel.SettingsService.Settings.RadiusX, StringFormat='{}{0:0.#} px'}"/>
+                    </StackPanel>
                 </controls2:SettingsExpander.Footer>
             </controls2:SettingsExpander>
             
@@ -99,11 +121,12 @@
                                 Classes="auto-tooltip"
                                 VerticalAlignment="Center"
                                 IsSnapToTickEnabled="True"/>
-                        <NumericUpDown
-                            Value="{Binding ViewModel.SettingsService.Settings.MainWindowLineVerticalMargin, Converter={x:Static ci:NotNaNConverter.Instance}}"
-                            Margin="6,0,0,0"
-                            Minimum="0"
-                            Width="125"/>
+                        <ci:Field Suffix="px" Margin="6 0 0 0" VerticalAlignment="Center">
+                            <NumericUpDown
+                                Value="{Binding ViewModel.SettingsService.Settings.MainWindowLineVerticalMargin, Converter={x:Static ci:NotNaNConverter.Instance}}"
+                                Minimum="0"
+                                Width="125"/>
+                        </ci:Field>
                     </StackPanel>
                 </controls2:SettingsExpander.Footer>
             </controls2:SettingsExpander>
@@ -119,6 +142,14 @@
             
             <Separator Margin="0 12 0 4" />
             <controls1:IconText Glyph="&#xE51E;" Text="主题" Margin="0 0 0 4" />
+            <Border IsVisible="{Binding ViewModel.IsEmbedded}"
+                    Background="{DynamicResource ControlFillColorDefaultBrush}"
+                    CornerRadius="4"
+                    Padding="12"
+                    Margin="0 4 0 8">
+                <TextBlock TextWrapping="Wrap"
+                           Text="当前嵌入在 ExusiAI 中：明暗主题与强调色跟随 ExusiAI 的外观设置，并在宿主更改后立即同步。这里修改只会保存为 ClassIsland 的独立偏好，嵌入运行时不生效；待之后独立启动 ClassIsland 时才会生效。" />
+            </Border>
             <!-- 应用主题 -->
             <controls2:SettingsExpander IconSource="{controls1:FluentIconSource &#xE5CB;}"
                                         Header="应用主题"
@@ -407,6 +438,8 @@
                                         IconSource="{controls1:FluentIconSource &#xF271;}">
                 <controls2:SettingsExpander.Footer>
                     <ComboBox x:Name="FontComboBox"
+                              MinWidth="220"
+                              ToolTip.Tip="{Binding ViewModel.SettingsService.Settings.MainWindowFont}"
                               ItemsSource="{Binding ViewModel.FontFamilies}"
                               Foreground="{DynamicResource MaterialDesignBody}"
                               MaxDropDownHeight="360"
@@ -418,7 +451,7 @@
                                 <Setter Property="VerticalContentAlignment" Value="Center"/>
                             </Style>
                             <Style Selector="#FontComboBox /template/ Popup#PART_Popup">
-                                <Setter Property="Width" Value="280"/>
+                                <Setter Property="Width" Value="380"/>
                                 <Setter Property="PlacementMode" Value="BottomEdgeAlignedRight"/>
                             </Style>
                         </ComboBox.Styles>
@@ -426,10 +459,7 @@
                             <DataTemplate>
                                 <TextBlock FontFamily="{Binding}" FontWeight="Normal"
                                            ToolTip.Tip="{Binding Name}"
-                                           MaxWidth="240"
-                                           Height="20"
-                                           TextWrapping="NoWrap"
-                                           TextTrimming="CharacterEllipsis"
+                                           TextWrapping="Wrap"
                                            VerticalAlignment="Center"
                                            Classes.DefaultFont="{Binding Converter={x:Static ObjectConverters.Equal}, ConverterParameter={x:Static classIsland:MainWindow.DefaultFontFamily}}">
                                     <TextBlock.Styles>
@@ -532,23 +562,6 @@
                 </controls2:SettingsExpanderItem>
             </controls2:SettingsExpander>
             
-            <!-- 字体颜色 -->
-            <controls2:SettingsExpander IconSource="{controls1:FluentIconSource &#xF22A;}"
-                                        Header="字体颜色"
-                                        Description="调整字体颜色，将覆盖主题默认值。">
-                <controls2:SettingsExpander.Footer>
-                    <StackPanel Orientation="Horizontal">
-                    
-                        <ColorPicker
-                            VerticalAlignment="Center"
-                            Margin="0 0 6 0"
-                            Color="{Binding ViewModel.SettingsService.Settings.CustomForegroundColor, Mode=TwoWay}"
-                            IsVisible="{Binding ViewModel.SettingsService.Settings.IsCustomForegroundColorEnabled}"/>
-                        <ToggleSwitch VerticalAlignment="Center"
-                                      IsChecked="{Binding ViewModel.SettingsService.Settings.IsCustomForegroundColorEnabled}" />
-                    </StackPanel>
-                </controls2:SettingsExpander.Footer>
-            </controls2:SettingsExpander>
             <!-- 字体预览 -->
             <TabControl Classes="compact" Padding="0">
                 <TabItem Header="字体预览">
@@ -590,6 +603,23 @@ THE QUICK BROWN FOX JUMPS OVER A LAZY DOG
                     </StackPanel>
                 </TabItem>
             </TabControl>
+            <!-- 字体颜色 -->
+            <controls2:SettingsExpander IconSource="{controls1:FluentIconSource &#xF22A;}"
+                                        Header="字体颜色"
+                                        Description="调整字体颜色，将覆盖主题默认值。">
+                <controls2:SettingsExpander.Footer>
+                    <StackPanel Orientation="Horizontal">
+
+                        <ColorPicker
+                            VerticalAlignment="Center"
+                            Margin="0 0 6 0"
+                            Color="{Binding ViewModel.SettingsService.Settings.CustomForegroundColor, Mode=TwoWay}"
+                            IsVisible="{Binding ViewModel.SettingsService.Settings.IsCustomForegroundColorEnabled}"/>
+                        <ToggleSwitch VerticalAlignment="Center"
+                                      IsChecked="{Binding ViewModel.SettingsService.Settings.IsCustomForegroundColorEnabled}" />
+                    </StackPanel>
+                </controls2:SettingsExpander.Footer>
+            </controls2:SettingsExpander>
         </StackPanel>
     </ScrollViewer>
 </controls:SettingsPageBase>
