@@ -4,14 +4,14 @@
 
 **面向中小学课堂大屏的插件化 Windows 教学桌面平台。**
 
-ExusiAI 本体专注桌面壳、扩展运行时、设置、日志和市场边界；屏幕批注、点名、课件管理等教学能力以独立扩展交付，优先保证课堂可靠性、响应速度和可维护性。
+ExusiAI 本体专注桌面壳、扩展运行时、设置与日志；课堂点名、每日作业等教学能力以独立扩展交付，优先保证课堂可靠性、响应速度和可维护性。
 
 > 当前版本：`0.3.0-preview.1` · Windows 10/11 · .NET 8 / C# 12 / Avalonia 11 · GPL-3.0-only  
 > 当前仍处于 Preview 阶段，不建议用于生产课堂环境。
 
 ## 当前能力
 
-- .NET 8 / C# 12 / Avalonia 11 + FluentAvalonia 桌面壳，固定深色课堂外观；
+- .NET 8 / C# 12 / Avalonia 11 + FluentAvalonia 桌面壳，支持深色 / 浅色 / 跟随系统三种外观主题；
 - 统一 `package.json`，可表达 Plugin、Theme、Widget、Provider 等包类型；
 - 清单严格解析、兼容性检查、重复 ID 检测和包路径逃逸防护；
 - 可回收 `AssemblyLoadContext`、插件初始化/启动/停止生命周期和故障隔离；
@@ -21,7 +21,7 @@ ExusiAI 本体专注桌面壳、扩展运行时、设置、日志和市场边界
 - 插件可在运行时启用、禁用和重试，偏好会跨启动保留；停用即停止托管后台服务并移除界面贡献；
 - 内置 ClassIsland 源码集成：在 ExusiAI 同一进程运行原版 Avalonia 界面与课表、组件、临时换课逻辑，不打包或启动 `ClassIsland.exe`；停用时完整停止并释放托管服务和窗口，重新启用时在保留的进程级 Avalonia 平台上重建会话；
 - 课堂点名：从 `exusiai.roll-call` 插件提供，支持 CSV/TXT/XLSX 名单导入与不重复随机点名；
-- 每日作业看板：从 `exusiai.homework-board` 插件提供，九门科目可选、两种排版模板、富文本与无边框全屏展示，全部交互按触屏设计；数据按天存于本地 JSON，读取损坏时自动从 `.bak` 副本修复主文件；
+- 每日作业看板：从 `exusiai.homework-board` 插件提供，九门内置科目可改名并支持自定义科目（最多启用六门）、三种排版模板、富文本、无边框全屏展示、历史留档与 PNG 导出，全部交互按触屏设计；数据按天存于本地 JSON，读取损坏时自动从 `.bak` 副本修复主文件；
 - Windows GitHub Actions 构建、单元测试与真实宿主行为验收。
 
 ## 构建与运行
@@ -32,9 +32,11 @@ ExusiAI 本体专注桌面壳、扩展运行时、设置、日志和市场边界
 dotnet build src/ExusiAI.Desktop.Avalonia/ExusiAI.Desktop.Avalonia.csproj -c Release
 dotnet build plugins/ExusiAI.Plugin.ClassIsland/ExusiAI.Plugin.ClassIsland.csproj -c Release
 dotnet build plugins/ExusiAI.Plugin.RollCall/ExusiAI.Plugin.RollCall.csproj -c Release
+dotnet build plugins/ExusiAI.Plugin.HomeworkBoard/ExusiAI.Plugin.HomeworkBoard.csproj -c Release
 dotnet test tests/ExusiAI.Core.Tests/ExusiAI.Core.Tests.csproj -c Release
 dotnet test tests/ExusiAI.Theme.Tests/ExusiAI.Theme.Tests.csproj -c Release
 dotnet test tests/ExusiAI.Extension.Runtime.Tests/ExusiAI.Extension.Runtime.Tests.csproj -c Release
+dotnet test tests/ExusiAI.Plugin.HomeworkBoard.Tests/ExusiAI.Plugin.HomeworkBoard.Tests.csproj -c Release
 dotnet run --project src/ExusiAI.Desktop.Avalonia
 ```
 
@@ -86,7 +88,7 @@ dotnet publish src/ExusiAI.Desktop.Avalonia/ExusiAI.Desktop.Avalonia.csproj `
 | `ExusiAI.Infrastructure` | 本地路径、设置、日志和 Windows 适配器 |
 | `ExusiAI.Desktop.Avalonia` | Avalonia 表现层和唯一组合根；内嵌 ClassIsland 会话 |
 
-WPF 时代的 `ExusiAI.Desktop`、`ExusiAI.Extension.Wpf`、`ExusiAI.FileViewer.*`、`ExusiAI.Marketplace` 与 ArkPets / 文件查看器插件已归档到 `legacy/`，不再参与构建。
+WPF 时代的 `ExusiAI.Desktop`、`ExusiAI.Extension.Wpf`、`ExusiAI.FileViewer.*`、`ExusiAI.Marketplace` 与 ArkPets / 文件查看器插件已从当前 Avalonia 分支移除，不在本仓库中，也不再参与构建。
 
 设计与安全说明见 [`docs/architecture`](docs/architecture)，包规范见 [`docs/package-spec/package-manifest.md`](docs/package-spec/package-manifest.md)。ClassIsland 集成与上游改动记录见 [`docs/classisland/upstream-patches.md`](docs/classisland/upstream-patches.md)。
 
