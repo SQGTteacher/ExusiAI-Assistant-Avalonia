@@ -175,6 +175,9 @@ public sealed class HomeworkBoardSession : IDisposable
     /// <summary>停机准备冻结/解冻时需要禁用或恢复编辑入口。</summary>
     internal event EventHandler? StopPreparationChanged;
 
+    /// <summary>冻结前同步通知活动编辑页：先把界面已显示但尚未派发 TextChanged 的输入交给会话。</summary>
+    internal event EventHandler? StopPreparationStarting;
+
     /// <summary>导航队列接受请求前通知所有活动编辑页：先交接可见输入并同步冻结，再允许会话捕获快照。</summary>
     internal event EventHandler? NavigationStarting;
 
@@ -1650,6 +1653,8 @@ public sealed class HomeworkBoardSession : IDisposable
     /// </summary>
     internal async Task<ExtensionStopPreparationResult> PrepareForStopAsync(CancellationToken cancellationToken)
     {
+        // 冻结前先在同一 UI 时刻交接可见输入；否则排队中的 TextChanged 在冻结后会被拒绝并回滚，最后保存漏掉刚键入的内容。
+        RaiseNavigationEvent(StopPreparationStarting);
         CancellationTokenSource? pending;
         Task[] tasks;
         Task? transition;

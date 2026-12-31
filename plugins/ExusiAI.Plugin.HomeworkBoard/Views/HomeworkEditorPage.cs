@@ -492,6 +492,7 @@ internal sealed class HomeworkEditorPage : UserControl, IDisposable
         session.NavigationStarting += OnSessionNavigationStarting;
         session.NavigationInputCommitted += OnSessionNavigationInputCommitted;
         session.NavigationFinished += OnSessionNavigationFinished;
+        session.StopPreparationStarting += OnSessionStopPreparationStarting;
     }
 
     private void DetachNavigationEvents()
@@ -501,6 +502,15 @@ internal sealed class HomeworkEditorPage : UserControl, IDisposable
         session.NavigationStarting -= OnSessionNavigationStarting;
         session.NavigationInputCommitted -= OnSessionNavigationInputCommitted;
         session.NavigationFinished -= OnSessionNavigationFinished;
+        session.StopPreparationStarting -= OnSessionStopPreparationStarting;
+    }
+
+    private void OnSessionStopPreparationStarting(object? sender, EventArgs e)
+    {
+        if (disposed || !attached) return;
+        // 导航已先冻结时，期间显示的迟到输入不属于已接受草稿；无导航时才同步交接待派发编辑。
+        if (navigationHolds > 0 || session.IsTransitioning) return;
+        FlushEditorInputsBeforeNavigation();
     }
 
     private void OnSessionNavigationStarting(object? sender, EventArgs e)

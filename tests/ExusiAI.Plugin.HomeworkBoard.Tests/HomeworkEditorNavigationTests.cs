@@ -510,6 +510,46 @@ public sealed class HomeworkEditorNavigationTests : IDisposable
     }
 
     [AvaloniaFact]
+    public async Task RealEditor_StopPreparation_FlushesUnprocessedVisibleTextBeforeFreezingAndCancelKeepsIt()
+    {
+        var (store, session) = CreateSession();
+        using var host = new HomeworkBoardWindowHost(session);
+        var editor = new HomeworkEditorPage(session, host);
+        var window = Show(editor);
+        try
+        {
+            var box = ChineseBox(editor);
+            const string pending = "停机准备前已显示、TextChanged 尚未派发的最后修改";
+            box.Text = pending; // 不 RunJobs：排队的 TextChanged 尚未到达编辑页。
+            Assert.Equal("A 原始正文", session.Day.Entry("chinese")!.PlainText);
+
+            var preparing = session.PrepareForStopAsync(CancellationToken.None);
+
+            Assert.True(session.IsStopFrozen);
+            Assert.Equal(pending, session.Day.Entry("chinese")!.PlainText);
+            Dispatcher.UIThread.RunJobs(); // 冻结后旧 TextChanged 才派发，已交接的可见输入不能再被回滚。
+            Assert.Equal(pending, box.Text);
+            var prepared = await preparing.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(ExtensionStopPreparationStatus.Persisted, prepared.Status);
+            Assert.Equal(pending, new HomeworkStore(root).ReadDay(A, new BoardSettings()).Value!.Entry("chinese")!.PlainText);
+
+            // 其他参与者否决退出时宿主会撤销本轮准备并解冻幸存实例；刚交接的输入和界面都必须仍是最新内容。
+            session.CancelStopPreparation();
+            Assert.False(session.IsStopFrozen);
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(pending, box.Text);
+            Assert.Equal(pending, session.Day.Entry("chinese")!.PlainText);
+            Assert.False(box.IsReadOnly);
+        }
+        finally
+        {
+            window.Close();
+            editor.Dispose();
+            session.Dispose();
+        }
+    }
+
+    [AvaloniaFact]
     public async Task StopPreparation_CancelledDuringSlowNavigation_ReturnsTimedOutAndLeavesCompletingNavigationEditable()
     {
         var (store, session) = CreateSession();
