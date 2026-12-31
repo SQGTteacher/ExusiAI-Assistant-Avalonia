@@ -3,6 +3,7 @@ using ExusiAI.Extension.Runtime;
 
 namespace ExusiAI.Desktop.Avalonia.Tests;
 
+[Collection("HostProcessEnvironment")]
 public sealed class PluginStartupIsolationTests
 {
     [Fact]

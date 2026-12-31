@@ -7,6 +7,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace ExusiAI.Desktop.Avalonia.Tests;
 
 /// <summary>P1-2：真实 ExtensionRuntime 加载真实测试插件，与宿主预算函数串联；不使用替身运行时。</summary>
+[Collection("HostProcessEnvironment")]
 public sealed class RuntimePreparationHostIntegrationTests
 {
     private const string Manifest = """
