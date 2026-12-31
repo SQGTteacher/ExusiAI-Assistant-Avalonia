@@ -138,7 +138,16 @@ public sealed class ExtensionRuntime : IAsyncDisposable
                 {
                     throw new ExtensionStopBlockedException(preparation);
                 }
-                await StopOneAsync(slot, PackageState.Disabled, cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    await StopOneAsync(slot, PackageState.Disabled, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    // 准备已成功，但后续停用被取消；插件实例仍存活并恢复运行，必须撤销本轮冻结。
+                    CancelPreparedSurvivorsHeldGate(preparation, [slot]);
+                    throw;
+                }
             }
         }
         finally { gate.Release(); }
@@ -160,7 +169,16 @@ public sealed class ExtensionRuntime : IAsyncDisposable
                 {
                     throw new ExtensionStopBlockedException(preparation);
                 }
-                await StopOneAsync(slot, PackageState.Stopped, cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    await StopOneAsync(slot, PackageState.Stopped, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    // 卸载停止被取消时实例未离开运行时；撤销冻结，不能把仍标记运行的插件留在已准备态。
+                    CancelPreparedSurvivorsHeldGate(preparation, [slot]);
+                    throw;
+                }
             }
             slots.Remove(slot);
             EntriesChanged?.Invoke(this, EventArgs.Empty);
@@ -207,7 +225,16 @@ public sealed class ExtensionRuntime : IAsyncDisposable
             {
                 var slot = slots[index];
                 if (slot.Snapshot.State == PackageState.Disabled && slot.SuspendedInstance is null) continue;
-                await StopOneAsync(slot, PackageState.Stopped, cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    await StopOneAsync(slot, PackageState.Stopped, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    // 当前槽位恢复运行，尚未轮到的槽位仍存活；只撤销这些幸存者，已成功停止的实例不再触碰。
+                    CancelPreparedSurvivorsHeldGate(preparation, slots.Take(index + 1).ToArray());
+                    throw;
+                }
             }
         }
         finally { gate.Release(); }
@@ -231,17 +258,25 @@ public sealed class ExtensionRuntime : IAsyncDisposable
         IReadOnlyList<(IExtensionStopPreparation Participant, RuntimeSlot Slot)> participants)
     {
         await gate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
-        try
-        {
-            // 旧句柄遇到更新的准备代次必须完全无操作；即使代次相同也只取消本轮实际登记且仍为原实例的参与者。
-            if (generation != stopPreparationSequence) return;
-            foreach (var item in participants.Reverse())
-            {
-                if (Participant(item.Slot) is { } current && ReferenceEquals(current, item.Participant))
-                    TryCancelStopPreparation(current, item.Slot);
-            }
-        }
+        try { CancelPreparedRoundHeldGate(generation, participants, null); }
         finally { gate.Release(); }
+    }
+
+    /// <summary>
+    /// 调用方必须已持有 gate。旧代次完全无操作；即使代次相同也只取消本轮实际登记且仍为原实例的参与者。
+    /// survivingSlots 为 null 表示整轮取消；内部停止入口只用它撤销取消后仍存活的槽位，不触碰已成功停止者。
+    /// </summary>
+    private void CancelPreparedRoundHeldGate(long generation,
+        IReadOnlyList<(IExtensionStopPreparation Participant, RuntimeSlot Slot)> participants,
+        IReadOnlyCollection<RuntimeSlot>? survivingSlots)
+    {
+        if (generation != stopPreparationSequence) return;
+        foreach (var item in participants.Reverse())
+        {
+            if (survivingSlots is not null && !survivingSlots.Contains(item.Slot)) continue;
+            if (Participant(item.Slot) is { } current && ReferenceEquals(current, item.Participant))
+                TryCancelStopPreparation(current, item.Slot);
+        }
     }
 
     private sealed class StopPreparationLease : IExtensionStopPreparationLease
@@ -264,6 +299,13 @@ public sealed class ExtensionRuntime : IAsyncDisposable
             if (Interlocked.Exchange(ref consumed, 1) != 0) return;
             await owner.CancelPreparedRoundAsync(generation, participants).ConfigureAwait(false);
         }
+
+        /// <summary>仅供已持有 runtime gate 的内部停止入口在取消后撤销幸存实例；同样一次性。</summary>
+        internal void CancelSurvivorsHeldGate(IReadOnlyCollection<RuntimeSlot> survivingSlots)
+        {
+            if (Interlocked.Exchange(ref consumed, 1) != 0) return;
+            owner.CancelPreparedRoundHeldGate(generation, participants, survivingSlots);
+        }
     }
 
     private static void ReleasePreparationCancellationWhenCompleted(Task preparation, CancellationTokenSource participantCancellation)
@@ -271,6 +313,13 @@ public sealed class ExtensionRuntime : IAsyncDisposable
         // 成功/故障/取消都释放；父令牌已取消后，插件迟到使用链接令牌仍有有效WaitHandle，直到它自己的Task结束。
         _ = preparation.ContinueWith(static (_, state) => ((CancellationTokenSource)state!).Dispose(), participantCancellation,
             CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    private static void CancelPreparedSurvivorsHeldGate(ExtensionStopPreparationResult preparation,
+        IReadOnlyCollection<RuntimeSlot> survivingSlots)
+    {
+        if (preparation.Lease is StopPreparationLease lease)
+            lease.CancelSurvivorsHeldGate(survivingSlots);
     }
 
     private static IExtensionStopPreparation? Participant(RuntimeSlot slot) =>

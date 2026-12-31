@@ -210,6 +210,8 @@ public sealed class ExtensionRuntimeTests
             Assert.Equal(PackageState.Running, canceled.State);
             Assert.Same(instance, canceled.Instance);
             Assert.Equal(1, StaticInt(type, "StopCalls"));
+            Assert.Equal(1, StaticInt(type, "PrepareCalls"));
+            Assert.Equal(1, StaticInt(type, "CancelCalls"));
 
             // 放行底层等待后重试必须仍能保存、停止并清理同一实例；取消不能把运行时留在不可恢复状态。
             gate.SetResult();
@@ -218,6 +220,95 @@ public sealed class ExtensionRuntimeTests
             Assert.Equal(PackageState.Stopped, stopped.State);
             Assert.Null(stopped.Instance);
             Assert.Equal(2, StaticInt(type, "StopCalls"));
+            Assert.Equal(2, StaticInt(type, "PrepareCalls"));
+            Assert.Equal(1, StaticInt(type, "CancelCalls"));
+        }
+        finally { TryDelete(root); }
+    }
+
+    [Fact]
+    public async Task DisableCanceledWhileRealPluginStopping_CancelsSuccessfulPreparationForSurvivingRunningInstance()
+    {
+        var root = CreatePackageRoot();
+        try
+        {
+            await using var runtime = CreateRuntime();
+            await runtime.DiscoverAsync(root);
+            await runtime.StartAsync([]);
+            var instance = Assert.Single(runtime.Entries).Instance!;
+            var type = instance.GetType();
+            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            type.GetField("StopGate")!.SetValue(null, gate.Task);
+            using var cancellation = new CancellationTokenSource();
+
+            var disabling = runtime.SetEnabledAsync("test.plugin", false, cancellation.Token);
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (StaticInt(type, "StopCalls") == 0)
+            {
+                Assert.True(DateTime.UtcNow < deadline, "the real plugin did not enter StopAsync within five seconds");
+                await Task.Delay(10);
+            }
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => disabling);
+
+            var survived = Assert.Single(runtime.Entries);
+            Assert.Equal(PackageState.Running, survived.State);
+            Assert.Same(instance, survived.Instance);
+            Assert.Equal(1, StaticInt(type, "PrepareCalls"));
+            Assert.Equal(1, StaticInt(type, "StopCalls"));
+            Assert.Equal(1, StaticInt(type, "CancelCalls"));
+
+            gate.SetResult();
+            await runtime.SetEnabledAsync("test.plugin", false);
+            var disabled = Assert.Single(runtime.Entries);
+            Assert.Equal(PackageState.Disabled, disabled.State);
+            Assert.Null(disabled.Instance);
+            Assert.Equal(2, StaticInt(type, "PrepareCalls"));
+            Assert.Equal(2, StaticInt(type, "StopCalls"));
+            Assert.Equal(1, StaticInt(type, "CancelCalls"));
+        }
+        finally { TryDelete(root); }
+    }
+
+    [Fact]
+    public async Task RemoveCanceledWhileRealPluginStopping_CancelsSuccessfulPreparationForSurvivingRunningInstance()
+    {
+        var root = CreatePackageRoot();
+        try
+        {
+            await using var runtime = CreateRuntime();
+            await runtime.DiscoverAsync(root);
+            await runtime.StartAsync([]);
+            var instance = Assert.Single(runtime.Entries).Instance!;
+            var type = instance.GetType();
+            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            type.GetField("StopGate")!.SetValue(null, gate.Task);
+            using var cancellation = new CancellationTokenSource();
+
+            var removing = runtime.RemoveAsync("test.plugin", cancellation.Token);
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (StaticInt(type, "StopCalls") == 0)
+            {
+                Assert.True(DateTime.UtcNow < deadline, "the real plugin did not enter StopAsync within five seconds");
+                await Task.Delay(10);
+            }
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => removing);
+
+            var survived = Assert.Single(runtime.Entries);
+            Assert.Equal(PackageState.Running, survived.State);
+            Assert.Same(instance, survived.Instance);
+            Assert.Equal(1, StaticInt(type, "PrepareCalls"));
+            Assert.Equal(1, StaticInt(type, "StopCalls"));
+            Assert.Equal(1, StaticInt(type, "CancelCalls"));
+
+            gate.SetResult();
+            var package = await runtime.RemoveAsync("test.plugin");
+            Assert.Equal("test.plugin", package.Manifest.Id);
+            Assert.Empty(runtime.Entries);
+            Assert.Equal(2, StaticInt(type, "PrepareCalls"));
+            Assert.Equal(2, StaticInt(type, "StopCalls"));
+            Assert.Equal(1, StaticInt(type, "CancelCalls"));
         }
         finally { TryDelete(root); }
     }
