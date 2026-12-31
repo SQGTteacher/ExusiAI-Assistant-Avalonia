@@ -111,15 +111,35 @@ internal static class RollCallDocumentValidator
                 if (!isLegacy) return RollCallValidationResult.Invalid("事件引用了不存在的学生键");
                 studentKey = string.Empty;
             }
+            var legacyUnresolved = false;
             if (string.IsNullOrWhiteSpace(studentKey))
             {
-                if (!isLegacy) return RollCallValidationResult.Invalid("事件缺少学生键");
-                if (identityMatches.TryGetValue((eventName, studentId), out var match) && match.Count == 1)
+                if (isLegacy)
                 {
-                    studentKey = match.Key;
+                    if (identityMatches.TryGetValue((eventName, studentId), out var match) && match.Count == 1)
+                    {
+                        studentKey = match.Key;
+                    }
+                    else
+                    {
+                        // 旧档身份歧义的历史事件保留为空键并显式标记，升级后仍可原样写回、重载与继续抽取。
+                        legacyUnresolved = true;
+                    }
+                }
+                else if (rawEvent.LegacyUnresolved)
+                {
+                    legacyUnresolved = true;
+                }
+                else
+                {
+                    return RollCallValidationResult.Invalid("事件缺少学生键");
                 }
             }
-            events.Add(rawEvent with { Name = eventName, StudentId = studentId, StudentKey = studentKey });
+            else if (!isLegacy && rawEvent.LegacyUnresolved)
+            {
+                return RollCallValidationResult.Invalid("旧档未归属标记不能附加到已有学生键的事件");
+            }
+            events.Add(rawEvent with { Name = eventName, StudentId = studentId, StudentKey = studentKey, LegacyUnresolved = legacyUnresolved });
         }
 
         RollCallStudent? current = null;

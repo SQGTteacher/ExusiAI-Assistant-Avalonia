@@ -328,6 +328,96 @@ public sealed class RollCallCoordinatorTests
         Assert.False(coordinator.HasUnsavedChanges);
     }
 
+    private const string LegacyArchiveWithAmbiguousEvent = """{"Students":[{"Name":"李四","StudentId":"02","ClassName":"二班","Status":0},{"Name":"李四","StudentId":"02","ClassName":"二班","Status":0}],"Events":[{"Time":"2026-01-02T03:04:05+08:00","Name":"李四","StudentId":"02","Status":1}]}""";
+
+    [Fact]
+    public async Task LegacyArchiveWithUnresolvedEventCanDrawSaveAndReloadWithoutLosingHistory()
+    {
+        var root = RollCallTestData.NewRoot("rollcall-legacy-unresolved-draw");
+        try
+        {
+            var primary = Path.Combine(root, "primary");
+            await RollCallTestData.WriteTextAsync(primary, LegacyArchiveWithAmbiguousEvent);
+            var store = new FileRollCallStore(() => new[] { primary });
+            using var coordinator = new RollCallCoordinator(store);
+
+            await coordinator.EnsureLoadedAsync();
+            Assert.Equal(RollCallLoadStatus.Loaded, coordinator.LoadResult!.Status);
+            var unresolved = Assert.Single(coordinator.Session.Events);
+            Assert.Equal(string.Empty, unresolved.StudentKey);
+            Assert.True(unresolved.LegacyUnresolved);
+
+            var draw = await coordinator.DrawAsync();
+
+            Assert.True(draw.Outcome == RollCallOperationOutcome.Applied, draw.Error);
+            Assert.False(coordinator.HasUnsavedChanges);
+            Assert.Equal(1, coordinator.PersistedRevision);
+            var loaded = await store.LoadAsync();
+            Assert.Equal(RollCallLoadStatus.Loaded, loaded.Status);
+            Assert.Equal(RollCallDocumentFormat.CurrentSchemaVersion, loaded.Snapshot!.SchemaVersion);
+            Assert.Equal(1, loaded.Snapshot.Revision);
+            Assert.Equal(2, loaded.Snapshot.Events.Count);
+            var persistedUnresolved = loaded.Snapshot.Events.Single(item => item.LegacyUnresolved);
+            Assert.Equal(string.Empty, persistedUnresolved.StudentKey);
+            Assert.Equal("李四", persistedUnresolved.Name);
+            var firstNewEvent = loaded.Snapshot.Events.Single(item => !item.LegacyUnresolved);
+            Assert.Contains(loaded.Snapshot.Students, student => student.Key == firstNewEvent.StudentKey);
+
+            using var reloadedCoordinator = new RollCallCoordinator(store);
+            await reloadedCoordinator.EnsureLoadedAsync();
+            var secondDraw = await reloadedCoordinator.DrawAsync();
+
+            Assert.True(secondDraw.Outcome == RollCallOperationOutcome.Applied, secondDraw.Error);
+            Assert.Equal(2, reloadedCoordinator.PersistedRevision);
+            var reloaded = await store.LoadAsync();
+            Assert.Equal(RollCallLoadStatus.Loaded, reloaded.Status);
+            Assert.Equal(2, reloaded.Snapshot!.Revision);
+            Assert.Equal(3, reloaded.Snapshot.Events.Count);
+            Assert.Single(reloaded.Snapshot.Events, item => item.LegacyUnresolved && item.StudentKey == string.Empty);
+            Assert.All(reloaded.Snapshot.Events.Where(item => !item.LegacyUnresolved), item =>
+                Assert.Contains(reloaded.Snapshot.Students, student => student.Key == item.StudentKey));
+        }
+        finally { RollCallTestData.DeleteRoot(root); }
+    }
+
+    [Fact]
+    public async Task LegacyRecoveryWithUnresolvedEventWritesBackCurrentArchiveAndRemainsEditable()
+    {
+        var root = RollCallTestData.NewRoot("rollcall-legacy-unresolved-writeback");
+        try
+        {
+            var primary = Path.Combine(root, "primary");
+            var recovery = Path.Combine(root, "recovery");
+            await RollCallTestData.WriteTextAsync(recovery, LegacyArchiveWithAmbiguousEvent);
+            var store = new FileRollCallStore(() => new[] { primary, recovery });
+            using var coordinator = new RollCallCoordinator(store);
+
+            var loaded = await coordinator.EnsureLoadedAsync();
+
+            Assert.Equal(RollCallLoadStatus.Loaded, loaded.Status);
+            Assert.False(coordinator.HasUnsavedChanges);
+            Assert.Equal(1, coordinator.PersistedRevision);
+            Assert.Contains("已写回", loaded.Warning);
+            var primaryJson = await File.ReadAllTextAsync(Path.Combine(primary, "session.json"));
+            Assert.Contains("\"SchemaVersion\": 1", primaryJson);
+            Assert.Contains("\"LegacyUnresolved\": true", primaryJson);
+            var stored = await store.LoadAsync();
+            Assert.Equal(RollCallLoadStatus.Loaded, stored.Status);
+            Assert.Equal(1, stored.Snapshot!.Revision);
+            var unresolved = Assert.Single(stored.Snapshot.Events);
+            Assert.True(unresolved.LegacyUnresolved);
+            Assert.Equal(string.Empty, unresolved.StudentKey);
+
+            var draw = await coordinator.DrawAsync();
+
+            Assert.True(draw.Outcome == RollCallOperationOutcome.Applied, draw.Error);
+            Assert.Equal(2, coordinator.PersistedRevision);
+            Assert.False(coordinator.HasUnsavedChanges);
+            Assert.Equal(2, (await store.LoadAsync()).Snapshot!.Events.Count);
+        }
+        finally { RollCallTestData.DeleteRoot(root); }
+    }
+
     [Fact]
     public async Task ChoosingLegacyPrimaryPersistsNewIdentityAndMovesUnselectedLegacyRecoveryAside()
     {

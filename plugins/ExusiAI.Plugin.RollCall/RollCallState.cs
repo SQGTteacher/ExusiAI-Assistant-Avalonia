@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text.Json.Serialization;
 
 namespace ExusiAI.Plugin.RollCall;
 
@@ -13,6 +14,10 @@ public sealed record RollCallStudent(string Name, string StudentId = "", string 
 public sealed record RollCallEvent(DateTimeOffset Time, string Name, string StudentId, RollCallStatus Status)
 {
     public string StudentKey { get; init; } = "";
+
+    /// <summary>旧档中身份歧义、无法唯一归属学生的事件。必须以空 StudentKey 原样保留并允许写回，绝不猜测归属。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool LegacyUnresolved { get; init; }
 }
 
 public sealed record RollCallSnapshot(IReadOnlyList<RollCallStudent> Students, IReadOnlyList<RollCallEvent> Events, string? CurrentStudentId = null)

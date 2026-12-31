@@ -174,7 +174,9 @@ public sealed class RestartHandshakeChannel : IDisposable
         while (true)
         {
             if (IsCancelled) return RestartCandidateOutcome.Cancelled;
-            if (parent is not null && HasExited(parent)) return RestartCandidateOutcome.CommitNotSignaled;
+            // 提交后旧实例可能刻意保留 Mutex 直到退出；候选恢复执行时父进程已退出并不代表未提交。
+            // 只有“已退出且没有提交”才能提前拒绝；已提交则继续等 Mutex（含 abandoned 接管）并复核提交信号。
+            if (parent is not null && HasExited(parent) && !IsCommitSignaled) return RestartCandidateOutcome.CommitNotSignaled;
             var remaining = budget == Timeout.InfiniteTimeSpan ? int.MaxValue : (long)(budget - clock.Elapsed).TotalMilliseconds;
             if (remaining <= 0) return RestartCandidateOutcome.Cancelled;
             var slice = (int)Math.Min(50, remaining);

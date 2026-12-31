@@ -217,6 +217,41 @@ public sealed class RestartHandshakeTests
         probe.ReleaseMutex();
     }
 
+    [Fact]
+    public void LateCandidateAfterCommittedParentExitCanAcquireAbandonedMutex()
+    {
+        var mutexName = UniqueMutexName();
+        using var owner = new AbandonedMutexOwner(mutexName);
+        using var channel = RestartHandshakeChannel.Create();
+        using var exitedParent = StartPingProcess(1, exitCode: 0);
+        Assert.True(exitedParent.WaitForExit(5000), "模拟父进程必须在候选恢复前退出。");
+        // 模拟父进程在提交点设置 commit 后最终终止，候选直到此刻才恢复执行。
+        channel.SignalCommit();
+        owner.Abandon();
+        using var candidateMutex = new Mutex(false, mutexName);
+
+        var outcome = channel.WaitForStartupOwnership(candidateMutex, TimeSpan.FromSeconds(5), exitedParent);
+
+        Assert.Equal(RestartCandidateOutcome.Acquired, outcome);
+        candidateMutex.ReleaseMutex();
+        using var probe = new Mutex(false, mutexName);
+        Assert.True(probe.WaitOne(0), "已提交且父已退出的 abandoned Mutex 必须交给候选而非被误拒绝。");
+        probe.ReleaseMutex();
+    }
+
+    [Fact]
+    public void ExitedParentWithoutCommitIsStillRejectedWhenCandidateResumes()
+    {
+        using var channel = RestartHandshakeChannel.Create();
+        using var exitedParent = StartPingProcess(1, exitCode: 0);
+        Assert.True(exitedParent.WaitForExit(5000), "模拟父进程必须已退出。");
+        using var candidateMutex = new Mutex(false, UniqueMutexName());
+
+        var outcome = channel.WaitForStartupOwnership(candidateMutex, TimeSpan.FromSeconds(1), exitedParent);
+
+        Assert.Equal(RestartCandidateOutcome.CommitNotSignaled, outcome);
+    }
+
     /// <summary>专用线程拥有 Mutex；结束时故意不 Release，模拟父进程直接终止后的 abandoned Mutex。</summary>
     private sealed class AbandonedMutexOwner : IDisposable
     {
